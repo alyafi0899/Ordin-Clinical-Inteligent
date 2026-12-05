@@ -911,7 +911,7 @@ if prompt:
         if document_context:
             model_prompt += "\n\n" + "\n\n".join(document_context)
         user_content = (
-            litert_lm.Contents.of(model_prompt, image_contents)
+            litert_lm.Contents.of(model_prompt, *image_contents)
             if image_contents
             else model_prompt
         )
