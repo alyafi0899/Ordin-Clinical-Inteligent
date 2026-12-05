@@ -1,8 +1,8 @@
 # Ordin Clinical Chat
 
 **Ordin Clinical Chat** is an open-source Streamlit interface for running
-MedGemma LiteRT-LM locally on Windows. It provides a clinical chat workspace
-and a Radiology Lab workspace for medical images.
+MedGemma LiteRT-LM locally on Windows. One chat workspace handles clinical
+questions, medical images, and document attachments.
 
 After the model and dependencies are downloaded, inference can run locally
 without a cloud model API.
@@ -36,9 +36,14 @@ without a cloud model API.
 ## Features
 
 - Local clinical text chat with streaming responses.
-- PNG, JPG/JPEG, and WebP image attachments.
-- **Clinical Assistant** and **Radiology Lab** workspaces.
-- Conversation history stored in the current Streamlit browser session.
+- PNG, JPG/JPEG, and WebP image attachments, plus PDF, DOCX, TXT, and Markdown
+  documents. Attach up to five files per message (20 MB each, 40 MB total).
+- PDF, DOCX, TXT, and Markdown text is extracted locally. Scanned PDFs that
+  require OCR are not supported.
+- A single composer automatically handles text, images, and documents; use the
+  **+** button at the left of the chat input to attach files.
+- Persistent conversation history encrypted with Windows DPAPI for the current
+  Windows user, including uploaded attachments.
 - GPU inference through LiteRT-LM.
 - Streamlit server bound to `127.0.0.1`.
 - No external model API required after setup.
@@ -103,12 +108,9 @@ driver, runtime, and operating system must all be compatible.
 Clone the repository:
 
 ```powershell
-git clone https://github.com/your-user/your-repository.git
-cd your-repository
+git clone https://github.com/alyafi0899/Ordin-Clinical-Inteligent.git
+cd Ordin-Clinical-Inteligent
 ```
-
-Replace the example URL and directory name with the actual open-source
-repository URL and your local project directory.
 
 Alternatively, download the repository as a ZIP file, extract it, and open
 PowerShell or VS Code in the extracted folder.
@@ -336,12 +338,9 @@ Open:
 http://127.0.0.1:8501
 ```
 
-The sidebar should display **MODEL READY** after initialization.
-
-Choose:
-
-- **Clinical Assistant** for text.
-- **Radiology Lab** for image attachments and text prompts.
+After initialization, enter a prompt or attach files with the **+** button at
+the left of the chat input. The assistant processes images and supported
+documents automatically in the same workspace.
 
 ## 8. Run the Local API
 
@@ -390,15 +389,30 @@ When using `127.0.0.1`, the API is only reachable from the local computer.
 ## 9. Use the Interface
 
 1. Open `http://127.0.0.1:8501`.
-2. Select a workspace.
-3. Enter a prompt in the chat box.
-4. Optionally attach a PNG, JPG/JPEG, or WebP image.
-5. Wait for the streaming response.
-6. Select **New conversation** to clear the current session history.
+2. Enter a prompt in the chat box.
+3. Select the **+** button at the left of the input to attach up to five images
+   or documents.
+4. Supported files: PNG, JPG/JPEG, WebP, PDF, DOCX, TXT, and Markdown. Each
+   file can be up to 20 MB; the total per message is limited to 40 MB.
+5. Wait for the streaming response. Documents are parsed locally; scanned PDFs
+   requiring OCR are not supported.
+6. Select **New chat** to start a fresh model context.
 
-Conversation history exists only in Streamlit session state. It is cleared
-when the session closes, the browser refreshes, the application restarts, or
-**New conversation** is selected.
+The active conversation remains in the current Streamlit session. Completed
+conversations are also stored locally in
+`data\conversations\ordin_history.sqlite3`; conversation titles, messages, and
+uploaded attachments are encrypted with Windows DPAPI and can only be
+decrypted by the same Windows user account. The database is excluded from Git.
+
+Select an item under **Riwayat chat** to view a saved conversation. Saved
+conversations are read-only: the LiteRT-LM runtime does not expose a way to
+restore its internal conversation state. **New chat** starts a fresh model
+context. You can delete one saved
+conversation or all saved history from the sidebar.
+
+This encryption does not replace device access controls or clinical privacy
+requirements. Do not use identifiable patient information; use de-identified
+test data and follow your organization's retention policy.
 
 Use de-identified images and non-sensitive test prompts whenever possible.
 
@@ -412,7 +426,7 @@ After the model and Python dependencies are available locally:
 4. Set `ORDIN_MODEL_PATH`.
 5. Run `streamlit run app.py`.
 6. Disable browser extensions or logging tools that could transmit prompts
-   or uploaded images outside the local environment.
+   or uploaded attachments outside the local environment.
 
 Internet access is required for the initial login and download, but not for
 subsequent local inference.
@@ -422,6 +436,8 @@ subsequent local inference.
 ```text
 ordin-clinical-chat/
 |-- app.py
+|-- history_store.py
+|-- document_parser.py
 |-- requirements-ui.txt
 |-- README.md
 |-- MEDGEMMA_OFFLINE_SETUP.md
@@ -429,6 +445,8 @@ ordin-clinical-chat/
 |   `-- config.toml
 |-- assets/
 |-- data/
+|   `-- conversations/   (local encrypted chat history; not committed)
+|-- tests/
 |-- chest_xray.png
 `-- .venv/
 ```
@@ -440,7 +458,7 @@ Do not commit:
 - Hugging Face tokens
 - Patient data
 - Private cache directories
-- Uploaded clinical images
+- Uploaded clinical attachments
 
 ## Troubleshooting
 
@@ -477,6 +495,16 @@ The result must be `True`. Verify the file name and ensure
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements-ui.txt
 pip install litert-lm
+```
+
+### `No module named 'docx'` or a document dependency is missing
+
+Install the requirements into the same virtual environment used to launch
+Streamlit:
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-ui.txt
+.\.venv\Scripts\python.exe -m streamlit run app.py
 ```
 
 ### `hf` Is Not Found

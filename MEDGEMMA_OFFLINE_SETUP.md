@@ -259,10 +259,15 @@ http://127.0.0.1:8501
 
 Confirm that:
 
-1. The sidebar displays **MODEL READY**.
-2. A text prompt produces a streaming response.
-3. An image can be uploaded in **Radiology Lab**.
-4. The image and prompt produce a response without inference errors.
+1. A text prompt produces a streaming response.
+2. The **+** button at the left of the chat input accepts supported image and
+   document attachments.
+3. An image or selectable-text document and prompt produce a response without
+   inference errors.
+
+Supported attachments are PNG, JPG/JPEG, WebP, PDF, DOCX, TXT, and Markdown.
+PDF, DOCX, TXT, and Markdown are parsed locally; scanned PDFs requiring OCR are
+not supported.
 
 ## Running the Local API
 
@@ -334,6 +339,12 @@ The Streamlit server is configured for local access by default:
 ```text
 http://127.0.0.1:8501
 ```
+
+Saved chat history is stored locally in `data\conversations` and encrypted
+with Windows DPAPI for the current Windows user account. Saved conversations
+are read-only because the runtime's internal model context cannot be restored.
+The history database is excluded from Git. Do not use identifiable patient
+information, and follow your organization's data-retention requirements.
 
 ## Using the Original MedGemma Weights
 
@@ -429,6 +440,13 @@ Open a new terminal if the command remains unavailable.
 - Reduce unusually large dimensions.
 - Do not upload identifiable patient data.
 
+### Document Attachment Fails
+
+- Use PDF, DOCX, TXT, or Markdown, up to 20 MB per file.
+- Attach no more than five files and keep their total size under 40 MB.
+- Use UTF-8 encoding for TXT and Markdown files.
+- Scanned or password-protected PDFs are not supported.
+
 ## Clinical Privacy and Safety
 
 MedGemma and Ordin can generate incorrect, incomplete, fabricated, or unsafe
@@ -440,7 +458,7 @@ Before using clinical or patient data:
 - Use a controlled workstation.
 - Enable disk encryption and access controls.
 - Follow applicable privacy and data-retention policies.
-- Remove temporary files and uploaded images according to policy.
+- Remove temporary files and uploaded attachments according to policy.
 - Do not upload unnecessary identifiers or medical records.
 - Document that model output is experimental support, not a final diagnosis.
 
