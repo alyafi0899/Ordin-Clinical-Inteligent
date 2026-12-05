@@ -246,6 +246,48 @@ st.markdown(
             transform: translateY(-1px);
         }
 
+        .st-key-select_active_chat button,
+        [class*="st-key-history-entry-"] button {
+            background: transparent !important;
+            border: 0 !important;
+            border-radius: 8px !important;
+            box-shadow: none !important;
+            color: #aab2c2 !important;
+            justify-content: flex-start !important;
+            min-height: 36px !important;
+            padding: 7px 10px !important;
+            text-align: left !important;
+            transform: none !important;
+        }
+
+        .st-key-select_active_chat button > div,
+        [class*="st-key-history-entry-"] button > div,
+        .st-key-select_active_chat [data-testid="stMarkdownContainer"],
+        [class*="st-key-history-entry-"] [data-testid="stMarkdownContainer"] {
+            justify-content: flex-start !important;
+            text-align: left !important;
+            width: 100%;
+        }
+
+        .st-key-select_active_chat button p,
+        [class*="st-key-history-entry-"] button p {
+            text-align: left !important;
+            width: 100%;
+        }
+
+        .st-key-select_active_chat button:hover,
+        [class*="st-key-history-entry-"] button:hover {
+            background: rgba(255, 255, 255, 0.055) !important;
+            color: #f0f2f8 !important;
+        }
+
+        .st-key-select_active_chat button[kind="primary"],
+        [class*="st-key-history-entry-"] button[kind="primary"] {
+            background: rgba(143, 154, 255, 0.1) !important;
+            border-left: 2px solid rgba(143, 154, 255, 0.7) !important;
+            color: #f0f2f8 !important;
+        }
+
         [data-testid="stVerticalBlockBorderWrapper"] {
             background: rgba(20, 24, 33, 0.68);
             border-color: rgba(255, 255, 255, 0.09) !important;
@@ -383,6 +425,16 @@ st.markdown(
                 padding: 1.25rem 1rem 6rem;
             }
 
+            [data-testid="stChatMessage"] [data-testid="stHorizontalBlock"] {
+                flex-direction: column;
+            }
+
+            [data-testid="stChatMessage"] [data-testid="stColumn"] {
+                flex: 1 1 100% !important;
+                max-width: 100% !important;
+                width: 100% !important;
+            }
+
             .welcome-card {
                 border-radius: 18px;
                 margin-top: 1.25rem;
@@ -415,8 +467,8 @@ if "engine" not in st.session_state:
 if "conversation_id" not in st.session_state:
     st.session_state.conversation_id = uuid4().hex
 
-if "history_widget_version" not in st.session_state:
-    st.session_state.history_widget_version = 0
+if "selected_history_id" not in st.session_state:
+    st.session_state.selected_history_id = ACTIVE_HISTORY_ID
 
 if "confirm_delete_history_id" not in st.session_state:
     st.session_state.confirm_delete_history_id = None
@@ -549,7 +601,7 @@ with st.sidebar:
 
         st.session_state.turns = []
         st.session_state.conversation_id = uuid4().hex
-        st.session_state.history_widget_version += 1
+        st.session_state.selected_history_id = ACTIVE_HISTORY_ID
         st.session_state.confirm_delete_history_id = None
         st.session_state.pending_prompt = None
 
@@ -577,27 +629,48 @@ with st.sidebar:
     }
 
     def history_label(conversation_id):
-        if conversation_id == ACTIVE_HISTORY_ID:
-            return "Active chat"
-
         title = history_by_id[conversation_id]["title"].replace("\n", " ").strip()
-        if len(title) > 56:
-            title = title[:53] + "..."
+        if len(title) > 36:
+            title = title[:33] + "..."
         return title or "Percakapan tanpa judul"
 
-    history_options = [ACTIVE_HISTORY_ID] + list(history_by_id)
-    history_widget_key = (
-        f"history_selection_{st.session_state.history_widget_version}"
-    )
-    if st.session_state.get(history_widget_key) not in history_options:
-        st.session_state[history_widget_key] = ACTIVE_HISTORY_ID
+    selected_history_id = st.session_state.selected_history_id
+    if (
+        selected_history_id != ACTIVE_HISTORY_ID
+        and selected_history_id not in history_by_id
+    ):
+        selected_history_id = ACTIVE_HISTORY_ID
+        st.session_state.selected_history_id = selected_history_id
 
-    selected_history_id = st.selectbox(
-        "Select a conversation",
-        options=history_options,
-        format_func=history_label,
-        key=history_widget_key,
-    )
+    if st.button(
+        "Active chat",
+        key="select_active_chat",
+        type="primary" if selected_history_id == ACTIVE_HISTORY_ID else "secondary",
+        use_container_width=True,
+    ):
+        st.session_state.selected_history_id = ACTIVE_HISTORY_ID
+        st.session_state.confirm_delete_history_id = None
+        st.rerun()
+
+    if history_by_id:
+        with st.container(height=320, border=False):
+            for conversation_id in history_by_id:
+                if st.button(
+                    history_label(conversation_id),
+                    key=f"history-entry-{conversation_id}",
+                    help=history_by_id[conversation_id]["title"],
+                    type=(
+                        "primary"
+                        if selected_history_id == conversation_id
+                        else "secondary"
+                    ),
+                    use_container_width=True,
+                ):
+                    st.session_state.selected_history_id = conversation_id
+                    st.session_state.confirm_delete_history_id = None
+                    st.rerun()
+    else:
+        st.caption("No saved chats yet.")
 
     if selected_history_id == ACTIVE_HISTORY_ID:
         displayed_turns = st.session_state.turns
@@ -632,8 +705,8 @@ with st.sidebar:
                 key="confirm_delete_history",
             ):
                 history_store.delete_conversation(selected_history_id)
+                st.session_state.selected_history_id = ACTIVE_HISTORY_ID
                 st.session_state.confirm_delete_history_id = None
-                st.session_state.history_widget_version += 1
                 st.rerun()
 
             if st.button(
@@ -664,8 +737,8 @@ with st.sidebar:
             key="confirm_clear_history",
         ):
             history_store.delete_all_conversations()
+            st.session_state.selected_history_id = ACTIVE_HISTORY_ID
             st.session_state.confirm_delete_history_id = None
-            st.session_state.history_widget_version += 1
             st.rerun()
 
         if st.button(
@@ -786,21 +859,67 @@ def attachments_for_turn(turn):
     return []
 
 
-for turn in displayed_turns:
+def render_attachment_previews(attachments, key_prefix):
+    for index, attachment in enumerate(attachments):
+        name = attachment["name"]
+        if Path(name).suffix.lower() in IMAGE_EXTENSIONS:
+            st.image(
+                attachment["data"],
+                caption=name,
+                width="stretch",
+            )
+            continue
+
+        st.markdown(f"**{name}**")
+        st.download_button(
+            "Download original",
+            data=attachment["data"],
+            file_name=name,
+            mime=attachment["media_type"],
+            key=f"attachment-download-{key_prefix}-{index}",
+        )
+
+        document_text = attachment.get("extracted_text")
+        if document_text is None:
+            try:
+                document_text = extract_document_text(name, attachment["data"])
+            except DocumentReadError as error:
+                st.info(f"Text preview unavailable: {error}")
+                continue
+
+        st.caption("Extracted text preview")
+        st.text_area(
+            "Document preview",
+            value=document_text,
+            height=320,
+            disabled=True,
+            label_visibility="collapsed",
+            key=f"document-preview-{key_prefix}-{index}",
+        )
+
+
+for turn_index, turn in enumerate(displayed_turns):
     with st.chat_message("user"):
         st.markdown(turn["prompt"])
-        for attachment in attachments_for_turn(turn):
-            if Path(attachment["name"]).suffix.lower() in IMAGE_EXTENSIONS:
-                st.image(
-                    attachment["data"],
-                    caption=attachment["name"],
-                    width=280,
-                )
-            else:
-                st.caption(f"📎 {attachment['name']}")
 
     with st.chat_message("assistant"):
-        st.markdown(turn["response"])
+        attachments = attachments_for_turn(turn)
+        if attachments:
+            attachment_column, response_column = st.columns(
+                [1, 1.15],
+                gap="medium",
+                vertical_alignment="top",
+            )
+            with attachment_column:
+                st.caption("Attachments")
+                render_attachment_previews(
+                    attachments,
+                    f"{selected_history_id}-{turn_index}",
+                )
+            with response_column:
+                st.markdown(turn["response"])
+        else:
+            st.markdown(turn["response"])
 
 
 # ============================================================
@@ -836,7 +955,7 @@ with st.bottom:
 
         st.markdown(
             '<div class="composer-model"><strong><span class="status-dot"></span> '
-            'ORDIN 2 E4B</strong><span>LiteRT-LM &nbsp;·&nbsp; GPU &nbsp;·&nbsp; Local</span></div>',
+            'Google MedGemma 2 E4B</strong><span>LiteRT-LM &nbsp;·&nbsp; GPU &nbsp;·&nbsp; Local</span></div>',
             unsafe_allow_html=True,
         )
 
@@ -903,6 +1022,7 @@ if prompt:
                     attachment["name"],
                     attachment["data"],
                 )
+                attachment["extracted_text"] = document_text
                 document_context.append(
                     f"--- Attached document: {attachment['name']} ---\n{document_text}"
                 )
@@ -918,33 +1038,42 @@ if prompt:
 
         with st.chat_message("user"):
             st.markdown(prompt)
-            for attachment in attachments:
-                if Path(attachment["name"]).suffix.lower() in IMAGE_EXTENSIONS:
-                    st.image(
-                        attachment["data"],
-                        caption=attachment["name"],
-                        width=280,
-                    )
-                else:
-                    st.caption(f"📎 {attachment['name']}")
 
         with st.chat_message("assistant"):
             if attachments:
-                spinner_message = (
-                    "Reviewing the attached image..."
-                    if image_contents
-                    else "Reading the attached document..."
+                attachment_column, response_column = st.columns(
+                    [1, 1.15],
+                    gap="medium",
+                    vertical_alignment="top",
                 )
-            else:
-                spinner_message = "Generating response..."
-
-            with st.spinner(spinner_message):
-                response = st.write_stream(
-                    stream_response(
-                        conversation,
-                        user_content,
+                with attachment_column:
+                    st.caption("Attachments")
+                    render_attachment_previews(
+                        attachments,
+                        f"{selected_history_id}-{len(st.session_state.turns)}",
                     )
-                )
+
+                with response_column:
+                    if image_contents:
+                        spinner_message = "Reviewing the attached image..."
+                    else:
+                        spinner_message = "Reading the attached document..."
+
+                    with st.spinner(spinner_message):
+                        response = st.write_stream(
+                            stream_response(
+                                conversation,
+                                user_content,
+                            )
+                        )
+            else:
+                with st.spinner("Generating response..."):
+                    response = st.write_stream(
+                        stream_response(
+                            conversation,
+                            user_content,
+                        )
+                    )
 
         st.session_state.turns.append({
             "prompt": prompt,

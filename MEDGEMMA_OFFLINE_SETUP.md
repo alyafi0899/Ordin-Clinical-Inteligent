@@ -1,15 +1,15 @@
 # MedGemma and Ordin Offline Installation Guide
 
-This guide explains how to prepare MedGemma or Ordin LiteRT-LM for local use on
-Windows. After the model and Python dependencies are downloaded, the application
-can run inference without an internet connection.
+This guide explains how to prepare Google MedGemma 2 E4B and LiteRT-LM to run
+through Ordin on Windows. After the model and Python dependencies are
+downloaded, the application can run inference without an internet connection.
 
 ## MedGemma and Ordin are not the same thing
 
 - **MedGemma** is Google's family of multimodal models for medical text and
   image understanding.
-- **MedGemma 2 E4B** is one multimodal 4B variant.
-- **Ordin 2 E4B** is the model/build name used by the current interface.
+- **Google MedGemma 2 E4B** is the AI model used by the interface.
+- **Ordin** is the application and user interface; it is not a model.
 - Both can be packaged in `.litertlm` format for LiteRT-LM.
 - Downloading a LiteRT-LM build is not an automatic conversion of every
   MedGemma variant. Use a build compatible with the application and review its

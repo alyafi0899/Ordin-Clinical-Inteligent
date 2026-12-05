@@ -27,6 +27,7 @@ class HistoryStoreTests(unittest.TestCase):
                         "name": "report.pdf",
                         "media_type": "application/pdf",
                         "data": b"local document bytes",
+                        "extracted_text": "Document text preview",
                     },
                 ],
             },
@@ -156,6 +157,7 @@ class HistoryStoreTests(unittest.TestCase):
         self.assertNotIn(b"Example response", database_bytes)
         self.assertNotIn(b"report.pdf", database_bytes)
         self.assertNotIn(b"local document bytes", database_bytes)
+        self.assertNotIn(b"Document text preview", database_bytes)
         self.assertEqual(
             history_store.load_conversation(
                 "conversation-1",

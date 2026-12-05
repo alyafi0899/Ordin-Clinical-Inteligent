@@ -153,18 +153,22 @@ def _serialize_turns(turns: List[Dict]) -> bytes:
                     }
                 )
 
+        stored_attachments = []
+        for attachment in attachments:
+            stored_attachment = {
+                "name": attachment["name"],
+                "media_type": attachment["media_type"],
+                "data": base64.b64encode(attachment["data"]).decode("ascii"),
+            }
+            if "extracted_text" in attachment:
+                stored_attachment["extracted_text"] = attachment["extracted_text"]
+            stored_attachments.append(stored_attachment)
+
         stored_turns.append(
             {
                 "prompt": turn["prompt"],
                 "response": turn["response"],
-                "attachments": [
-                    {
-                        "name": attachment["name"],
-                        "media_type": attachment["media_type"],
-                        "data": base64.b64encode(attachment["data"]).decode("ascii"),
-                    }
-                    for attachment in attachments
-                ],
+                "attachments": stored_attachments,
             }
         )
     return json.dumps(
@@ -178,14 +182,16 @@ def _deserialize_turns(payload: bytes) -> List[Dict]:
     turns = []
     for turn in stored_turns:
         if "attachments" in turn:
-            attachments = [
-                {
+            attachments = []
+            for attachment in turn["attachments"]:
+                decoded_attachment = {
                     "name": attachment["name"],
                     "media_type": attachment["media_type"],
                     "data": base64.b64decode(attachment["data"], validate=True),
                 }
-                for attachment in turn["attachments"]
-            ]
+                if "extracted_text" in attachment:
+                    decoded_attachment["extracted_text"] = attachment["extracted_text"]
+                attachments.append(decoded_attachment)
         elif turn.get("image_bytes"):
             attachments = [
                 {
