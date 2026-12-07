@@ -45,6 +45,9 @@ without a cloud model API.
 - Persistent conversation history encrypted with Windows DPAPI for the current
   Windows user, including uploaded attachments.
 - GPU inference through LiteRT-LM.
+- Optional experimental BiomedParse v1 CPU 2D analysis across the worker's
+  supported CT, MRI, X-ray, pathology, ultrasound, endoscopy, dermoscopy,
+  fundus, and OCT datasets. Outputs are experimental and not diagnoses.
 - Streamlit server bound to `127.0.0.1`.
 - No external model API required after setup.
 
@@ -55,14 +58,14 @@ Browser
   |
   | Local HTTP
   v
-Streamlit Interface (app.py)
-  |
-  | LiteRT-LM Python API
-  v
-MedGemma .litertlm model
-  |
-  v
-Local GPU
+Streamlit Interface (app.py) ------ LiteRT-LM ------> MedGemma .litertlm
+          |                                             |
+          | optional loopback request                   v
+          v                                          Local GPU
+BiomedParse v1 2D worker (WSL2 CPU)
+          |
+          v
+Dataset-aware masks and detection statistics
 ```
 
 The interface requires a `.litertlm` model file. Standard Hugging Face
@@ -329,7 +332,7 @@ Activate the virtual environment and start Streamlit:
 cd "D:\Projects\OrdinClinicalChat"
 .\.venv\Scripts\Activate.ps1
 $env:ORDIN_MODEL_PATH = "D:\Models\MedGemma\medgemma-2-e4b-it.litertlm"
-streamlit run app.py
+python -m streamlit run app.py
 ```
 
 Open:
@@ -410,6 +413,13 @@ restore its internal conversation state. **New chat** starts a fresh model
 context. You can delete one saved
 conversation or all saved history from the sidebar.
 
+The optional BiomedParse v1 integration runs as a separate CPU service in WSL2.
+It exposes the 2D dataset/target sets available in the upstream worker and
+applies the model's mask-statistics rejection check. It accepts one PNG, JPEG,
+or WebP image at a time; it does not yet process native DICOM/NIfTI volumes or
+3D studies. See [BIOMEDPARSE_SETUP.md](./BIOMEDPARSE_SETUP.md) for setup.
+Outputs are experimental and not validated diagnoses.
+
 This encryption does not replace device access controls or clinical privacy
 requirements. Do not use identifiable patient information; use de-identified
 test data and follow your organization's retention policy.
@@ -424,7 +434,7 @@ After the model and Python dependencies are available locally:
 2. Disconnect from the internet or use a restricted network.
 3. Activate the virtual environment.
 4. Set `ORDIN_MODEL_PATH`.
-5. Run `streamlit run app.py`.
+5. Run `python -m streamlit run app.py`.
 6. Disable browser extensions or logging tools that could transmit prompts
    or uploaded attachments outside the local environment.
 
@@ -436,10 +446,13 @@ subsequent local inference.
 ```text
 ordin-clinical-chat/
 |-- app.py
+|-- biomedparse_client.py
+|-- biomedparse_worker.py
 |-- history_store.py
 |-- document_parser.py
 |-- requirements-ui.txt
 |-- README.md
+|-- BIOMEDPARSE_SETUP.md
 |-- MEDGEMMA_OFFLINE_SETUP.md
 |-- .streamlit/
 |   `-- config.toml

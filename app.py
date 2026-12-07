@@ -10,6 +10,7 @@ from pathlib import Path
 import streamlit as st
 import litert_lm
 import history_store
+import biomedparse_client
 from document_parser import (
     DocumentReadError,
     SUPPORTED_DOCUMENT_EXTENSIONS,
@@ -78,6 +79,11 @@ st.set_page_config(
 )
 
 
+@st.cache_data(ttl=30, show_spinner=False)
+def load_biomedparse_capabilities():
+    return biomedparse_client.get_capabilities()
+
+
 # ============================================================
 # 3. VISUAL THEME
 # ============================================================
@@ -91,11 +97,12 @@ st.markdown(
                 radial-gradient(700px circle at 5% 30%, rgba(35, 182, 170, 0.08), transparent 60%),
                 #0d1016;
             color: #eef1f7;
+            font-family: "Segoe UI Variable", "Segoe UI", sans-serif;
         }
 
         .block-container {
-            max-width: 1260px;
-            padding: 1rem 2.6rem 7rem;
+            max-width: 1560px;
+            padding: 1.25rem clamp(1rem, 3vw, 3rem) 7rem;
         }
 
         [data-testid="stSidebar"] {
@@ -176,11 +183,23 @@ st.markdown(
         }
 
         [data-testid="stChatMessage"] {
-            background: rgba(21, 25, 34, 0.72);
-            border: 1px solid rgba(255, 255, 255, 0.075);
-            border-radius: 18px;
-            margin-bottom: 13px;
-            padding: 1.05rem 1.2rem;
+            background: transparent;
+            border: 0;
+            border-radius: 0;
+            margin: 0 auto 15px;
+            max-width: 100%;
+            padding: 0.45rem 0;
+            width: 100%;
+        }
+
+        [data-testid="stChatMessage"] [data-testid="stMarkdownContainer"] {
+            color: #dce3eb;
+            font-size: 14px;
+            line-height: 1.7;
+        }
+
+        [data-testid="stChatMessage"] [data-testid="stMarkdownContainer"] p {
+            margin-bottom: 0.8rem;
         }
 
         [data-testid="stChatInput"] {
@@ -291,7 +310,76 @@ st.markdown(
         [data-testid="stVerticalBlockBorderWrapper"] {
             background: rgba(20, 24, 33, 0.68);
             border-color: rgba(255, 255, 255, 0.09) !important;
-            border-radius: 17px;
+            border-radius: 14px;
+        }
+
+        .review-panel-heading {
+            align-items: flex-start;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+            display: flex;
+            justify-content: space-between;
+            margin-bottom: 0.75rem;
+            padding: 0.1rem 0 0.8rem;
+        }
+
+        .review-panel-heading h3 {
+            color: #edf2f5;
+            font-size: 17px;
+            font-weight: 650;
+            letter-spacing: -0.02em;
+            line-height: 1.25;
+            margin: 0;
+        }
+
+        .review-panel-heading p {
+            color: #99a8b8;
+            font-size: 12px;
+            line-height: 1.5;
+            margin: 4px 0 0;
+        }
+
+        .review-mark {
+            background: rgba(93, 212, 193, 0.1);
+            border: 1px solid rgba(93, 212, 193, 0.24);
+            border-radius: 999px;
+            color: #8de0d1;
+            flex: 0 0 auto;
+            font-size: 11px;
+            margin-left: 12px;
+            padding: 5px 9px;
+        }
+
+        .review-caveat {
+            background: rgba(228, 184, 108, 0.07);
+            border-left: 2px solid rgba(228, 184, 108, 0.72);
+            border-radius: 0 8px 8px 0;
+            color: #d2c19d;
+            font-size: 12px;
+            line-height: 1.55;
+            margin: 0.65rem 0 0.25rem;
+            padding: 8px 11px;
+        }
+
+        .review-empty {
+            background: rgba(255, 255, 255, 0.035);
+            border: 1px dashed rgba(255, 255, 255, 0.13);
+            border-radius: 10px;
+            color: #aab5c2;
+            font-size: 13px;
+            line-height: 1.6;
+            padding: 14px;
+        }
+
+        [class*="st-key-image-preview-"] [data-testid="stImage"] img {
+            max-height: 110px;
+            object-fit: contain;
+        }
+
+        [class*="st-key-image-view-"] button[kind="primary"] {
+            background: rgba(93, 212, 193, 0.13) !important;
+            border-color: rgba(93, 212, 193, 0.68) !important;
+            color: #a7eee2 !important;
+            box-shadow: 0 0 0 1px rgba(93, 212, 193, 0.12);
         }
 
         .welcome-card {
@@ -420,7 +508,7 @@ st.markdown(
             to { transform: translateX(400%); }
         }
 
-        @media (max-width: 700px) {
+        @media (max-width: 900px) {
             .block-container {
                 padding: 1.25rem 1rem 6rem;
             }
@@ -439,6 +527,12 @@ st.markdown(
                 border-radius: 18px;
                 margin-top: 1.25rem;
                 padding: 1.4rem;
+            }
+
+            .review-mark {
+                font-size: 10px;
+                margin-left: 8px;
+                padding: 4px 7px;
             }
         }
 
@@ -475,6 +569,13 @@ if "confirm_delete_history_id" not in st.session_state:
 
 if "pending_prompt" not in st.session_state:
     st.session_state.pending_prompt = None
+
+if "biomedparse_confirmation_reset" not in st.session_state:
+    st.session_state.biomedparse_confirmation_reset = False
+
+if st.session_state.biomedparse_confirmation_reset:
+    st.session_state["biomedparse_image_confirmed"] = False
+    st.session_state.biomedparse_confirmation_reset = False
 
 # ============================================================
 # 5. LOAD LOCAL MODEL
@@ -588,11 +689,55 @@ with st.sidebar:
 
     st.divider()
 
+    st.markdown("### Experimental imaging")
+    biomedparse_datasets = {}
+    st.checkbox(
+        "Use BiomedParse 2D analysis",
+        key="biomedparse_enabled",
+    )
+    if st.session_state.biomedparse_enabled:
+        try:
+            biomedparse_datasets = load_biomedparse_capabilities()
+        except biomedparse_client.BiomedParseError as error:
+            st.warning(str(error))
+            biomedparse_datasets = {}
+
+        if biomedparse_datasets:
+            selected_dataset = st.selectbox(
+                "2D modality / dataset",
+                options=sorted(biomedparse_datasets),
+                format_func=lambda value: value.replace("-", " · "),
+                key="biomedparse_dataset",
+            )
+            supported_targets = biomedparse_datasets[selected_dataset]
+            st.caption(
+                "Available target prompts: " + ", ".join(supported_targets)
+            )
+            st.text_area(
+                "Targets to analyze (one per line)",
+                value="\n".join(supported_targets),
+                height=110,
+                key=f"biomedparse_targets_{selected_dataset}",
+                help=(
+                    "Only target labels supported for the selected dataset are "
+                    "processed. Up to 32 targets can be analyzed per image."
+                ),
+            )
+            st.caption(
+                "BiomedParse v1 2D segmentation, detection and recognition across "
+                "its supported datasets. Outputs are experimental, not diagnoses."
+            )
+    else:
+        st.session_state["biomedparse_image_confirmed"] = False
+
+    st.divider()
+
     if st.button(
         "＋  New chat",
         use_container_width=True,
         type="primary",
     ):
+        st.session_state.biomedparse_confirmation_reset = True
         st.session_state.conversation = (
             create_conversation(
                 st.session_state.engine
@@ -783,10 +928,21 @@ st.markdown(
 )
 
 if not chat_enabled:
+    st.session_state["biomedparse_image_confirmed"] = False
     st.subheader(history_label(selected_history_id))
     st.info(
         "Saved conversations are read-only. Start a new chat to continue with "
         "a fresh model context."
+    )
+
+if chat_enabled and st.session_state.get("biomedparse_enabled", False):
+    st.checkbox(
+        "I confirm the attached image is de-identified and matches the selected modality.",
+        key="biomedparse_image_confirmed",
+    )
+    st.caption(
+        "BiomedParse v1 here analyzes one 2D PNG, JPEG, or WebP image at a time. "
+        "DICOM/NIfTI volumes are not accepted in this integration."
     )
 
 
@@ -898,24 +1054,266 @@ def render_attachment_previews(attachments, key_prefix):
         )
 
 
+def localization_region_status(region):
+    status = region.get("status")
+    if status is not None:
+        return status
+    if region["duplicate_of"] is not None:
+        return "duplicate"
+    if region["mask_area_fraction"] == 0:
+        return "empty"
+    return "candidate"
+
+
+def set_image_review_selection(selection_key, view_index):
+    st.session_state[selection_key] = view_index
+
+
+def render_image_localization(localization, source_image, key_prefix):
+    if localization is None:
+        return
+
+    regions = localization.get("region_overlays") or []
+    statuses = [localization_region_status(region) for region in regions]
+    duplicate_count = statuses.count("duplicate")
+    empty_count = statuses.count("empty")
+    rejected_count = statuses.count("rejected")
+    unsupported_regions = [
+        region for region, status in zip(regions, statuses) if status == "unsupported"
+    ]
+    candidate_regions = [
+        region for region, status in zip(regions, statuses) if status == "candidate"
+    ]
+
+    st.markdown(
+        """
+        <div class="review-panel-heading">
+            <div>
+                <h3>Image review</h3>
+                <p>Compare the source image with each model proposal.</p>
+            </div>
+            <span class="review-mark">Experimental</span>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    image_views = []
+    if source_image is not None:
+        image_views.append(
+            {
+                "label": "Original",
+                "image": source_image,
+                "caption": "Uploaded image",
+                "region": None,
+            }
+        )
+    if candidate_regions:
+        image_views.extend(
+            {
+                "label": region["target"],
+                "image": region["overlay_png"],
+                "caption": f"Unverified candidate: {region['target']}",
+                "region": region,
+            }
+            for region in candidate_regions
+        )
+    elif not regions and localization.get("overlay_png"):
+        image_views.append(
+            {
+                "label": "Combined overlay",
+                "image": localization["overlay_png"],
+                "caption": "Combined experimental overlay",
+                "region": None,
+            }
+        )
+
+    if image_views:
+        selection_key = f"image-review-selection-{key_prefix}"
+        selected_index = st.session_state.get(selection_key, 0)
+        if not isinstance(selected_index, int) or not 0 <= selected_index < len(image_views):
+            selected_index = 0
+
+        st.caption("Select a preview to inspect it at full size.")
+        for start in range(0, len(image_views), 3):
+            preview_columns = st.columns(
+                min(3, len(image_views) - start),
+                gap="small",
+            )
+            for offset, (column, image_view) in enumerate(
+                zip(preview_columns, image_views[start:start + 3])
+            ):
+                view_index = start + offset
+                with column:
+                    with st.container(
+                        key=f"image-preview-{key_prefix}-{view_index}"
+                    ):
+                        st.image(image_view["image"], width="stretch")
+                    st.button(
+                        image_view["label"],
+                        key=f"image-view-{key_prefix}-{view_index}",
+                        type="primary" if view_index == selected_index else "secondary",
+                        use_container_width=True,
+                        on_click=set_image_review_selection,
+                        args=(selection_key, view_index),
+                    )
+
+        selected_view = image_views[selected_index]
+        st.image(
+            selected_view["image"],
+            caption=selected_view["caption"],
+            width="stretch",
+        )
+        selected_region = selected_view["region"]
+        if selected_region is not None:
+            caption = (
+                f"Mask area: {selected_region['mask_area_fraction']:.1%} "
+                "(not a confidence score)"
+            )
+            detection_p_value = selected_region.get("detection_p_value")
+            if detection_p_value is not None:
+                caption += (
+                    "; mask-statistics adjusted p-value: "
+                    f"{detection_p_value:.4g}"
+                )
+            st.caption(caption)
+    else:
+        st.markdown(
+            '<div class="review-empty">No image preview is available for this '
+            "saved review.</div>",
+            unsafe_allow_html=True,
+        )
+
+    st.caption(
+        f"{len(candidate_regions)} candidate mask(s); "
+        f"{rejected_count} rejected, {duplicate_count} repeated, "
+        f"{empty_count} empty, {len(unsupported_regions)} unsupported. "
+        "Mask area is not confidence."
+    )
+    st.markdown(
+        '<div class="review-caveat">Unverified model proposals only; these are '
+        "not confirmed localizations or medical findings.</div>",
+        unsafe_allow_html=True,
+    )
+
+    if not candidate_regions and regions:
+        st.markdown(
+            '<div class="review-empty">No candidate masks are available to '
+            "display. See the status details below.</div>",
+            unsafe_allow_html=True,
+        )
+
+    if unsupported_regions:
+        unsupported_targets = ", ".join(
+            region["target"] for region in unsupported_regions
+        )
+        st.info(
+            "Not processed because these prompts are outside the selected "
+            f"dataset's supported targets: {unsupported_targets}."
+        )
+    if rejected_count:
+        st.info(
+            f"{rejected_count} mask(s) failed BiomedParse's documented "
+            "mask-statistics check (adjusted p-value below 0.05) and are hidden."
+        )
+
+    with st.expander("How to interpret these masks", expanded=False):
+        st.warning(
+            "These are unverified model proposals, not confirmed localizations. "
+            "The model provides no calibrated confidence that a candidate matches "
+            "the requested anatomy. Verify every mask independently; do not use "
+            "it as a medical finding."
+        )
+        for region, status in zip(regions, statuses):
+            if status == "duplicate":
+                st.info(
+                    f"{region['target']}: no separate mask; the output matches "
+                    f"{region['duplicate_of']}."
+                )
+            elif status == "empty":
+                st.info(f"{region['target']}: no mask pixels were returned.")
+            elif status == "rejected":
+                p_value = region.get("detection_p_value")
+                st.info(
+                    f"{region['target']}: rejected by BiomedParse's "
+                    "mask-statistics check "
+                    f"(adjusted p-value {p_value:.4g})."
+                )
+
+
+def render_attachment_review_layout(attachments, key_prefix, localization):
+    image_attachments = [
+        attachment
+        for attachment in attachments
+        if Path(attachment["name"]).suffix.lower() in IMAGE_EXTENSIONS
+    ]
+    image_column, response_column = st.columns(
+        [1.05, 1],
+        gap="medium",
+        vertical_alignment="top",
+    )
+    with image_column:
+        with st.container(border=True):
+            if localization is not None:
+                source_image = image_attachments[0]["data"] if image_attachments else None
+                render_image_localization(localization, source_image, key_prefix)
+                other_attachments = [
+                    attachment for attachment in attachments
+                    if attachment not in image_attachments
+                ]
+                if other_attachments:
+                    with st.expander("Other attachments", expanded=False):
+                        render_attachment_previews(other_attachments, key_prefix)
+            else:
+                st.markdown(
+                    """
+                    <div class="review-panel-heading">
+                        <div>
+                            <h3>Attachments</h3>
+                            <p>Source material for this response.</p>
+                        </div>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
+                render_attachment_previews(attachments, key_prefix)
+
+    response_container = response_column.container(border=True)
+    with response_container:
+        st.markdown(
+            """
+            <div class="review-panel-heading">
+                <div>
+                    <h3>Findings and reasoning</h3>
+                    <p>Review the explanation alongside the image.</p>
+                </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+    return response_container
+
+
+def render_user_request(prompt, has_attachments):
+    if has_attachments:
+        with st.expander("Your request", expanded=False):
+            st.markdown(prompt)
+    else:
+        st.markdown(prompt)
+
+
 for turn_index, turn in enumerate(displayed_turns):
+    attachments = attachments_for_turn(turn)
     with st.chat_message("user"):
-        st.markdown(turn["prompt"])
+        render_user_request(turn["prompt"], bool(attachments))
 
     with st.chat_message("assistant"):
-        attachments = attachments_for_turn(turn)
         if attachments:
-            attachment_column, response_column = st.columns(
-                [1, 1.15],
-                gap="medium",
-                vertical_alignment="top",
+            response_column = render_attachment_review_layout(
+                attachments,
+                f"{selected_history_id}-{turn_index}",
+                turn.get("localization"),
             )
-            with attachment_column:
-                st.caption("Attachments")
-                render_attachment_previews(
-                    attachments,
-                    f"{selected_history_id}-{turn_index}",
-                )
             with response_column:
                 st.markdown(turn["response"])
         else:
@@ -967,6 +1365,12 @@ with st.bottom:
 if prompt:
     conversation = st.session_state.conversation
     temp_paths = []
+    localization = None
+    if (
+        st.session_state.get("biomedparse_enabled", False)
+        and st.session_state.get("biomedparse_image_confirmed", False)
+    ):
+        st.session_state.biomedparse_confirmation_reset = True
     try:
         if len(uploaded_files) > MAX_FILES_PER_MESSAGE:
             raise ValueError(f"Attach no more than {MAX_FILES_PER_MESSAGE} files per message.")
@@ -1000,6 +1404,48 @@ if prompt:
         if total_attachment_bytes > MAX_TOTAL_ATTACHMENT_BYTES:
             raise ValueError("Attachments exceed the 40 MB total limit.")
 
+        image_attachments = [
+            attachment
+            for attachment in attachments
+            if Path(attachment["name"]).suffix.lower() in IMAGE_EXTENSIONS
+        ]
+        if (
+            st.session_state.get("biomedparse_enabled", False)
+            and image_attachments
+        ):
+            if not biomedparse_datasets:
+                raise biomedparse_client.BiomedParseError(
+                    "The BiomedParse worker did not report supported 2D datasets. "
+                    "Start or restart the updated WSL2 worker."
+                )
+            if not st.session_state.get("biomedparse_image_confirmed", False):
+                raise ValueError(
+                    "Confirm that the de-identified image matches the selected "
+                    "BiomedParse modality before running experimental analysis."
+                )
+            if len(image_attachments) != 1:
+                raise ValueError(
+                    "BiomedParse 2D analysis supports one image per message."
+                )
+            selected_dataset = st.session_state.get("biomedparse_dataset")
+            if selected_dataset not in biomedparse_datasets:
+                raise biomedparse_client.BiomedParseError(
+                    "Select a supported BiomedParse dataset before sending the image."
+                )
+            region_prompts = [
+                line.strip()
+                for line in st.session_state[
+                    f"biomedparse_targets_{selected_dataset}"
+                ].splitlines()
+                if line.strip()
+            ]
+            with st.spinner("Localizing requested regions on the CPU..."):
+                localization = biomedparse_client.segment_image_regions(
+                    image_attachments[0]["data"],
+                    selected_dataset,
+                    region_prompts,
+                )
+
         document_context = []
         image_contents = []
         for attachment in attachments:
@@ -1027,9 +1473,74 @@ if prompt:
                     f"--- Attached document: {attachment['name']} ---\n{document_text}"
                 )
 
+        if localization is not None:
+            with tempfile.NamedTemporaryFile(
+                suffix=".png",
+                delete=False,
+            ) as temp_file:
+                temp_file.write(localization["overlay_png"])
+                temp_paths.append(temp_file.name)
+
+            image_contents.append(
+                litert_lm.Content.ImageFile(
+                    absolute_path=str(Path(temp_file.name).resolve())
+                )
+            )
+
         model_prompt = prompt
         if document_context:
             model_prompt += "\n\n" + "\n\n".join(document_context)
+        if localization is not None:
+            regions = localization.get("region_overlays", [])
+            unsupported_targets = [
+                region["target"]
+                for region in regions
+                if region.get("status") == "unsupported"
+            ]
+            processed_targets = [
+                region["target"]
+                for region in regions
+                if region.get("status") != "unsupported"
+            ] if regions else localization["targets"]
+            rejected_targets = [
+                region["target"]
+                for region in regions
+                if region.get("status") == "rejected"
+            ]
+            dataset = localization.get("dataset", "unspecified")
+            model_prompt += (
+                f"\n\nBiomedParse v1 dataset: {dataset}. Its documented "
+                "mask-statistics check uses an adjusted p-value threshold of "
+                "0.05; this statistic is not a segmentation confidence score."
+            )
+            if processed_targets:
+                model_prompt += (
+                    "\nExperimental image-processing context: BiomedParse v1 "
+                    "attempted text-prompted mask generation for these regions: "
+                    f"{', '.join(processed_targets)}. This is not a disease "
+                    "detector, validated localization, diagnostic finding, or "
+                    "confidence score. Do not treat masks as evidence or infer a "
+                    "condition from them; clearly separate visible observations "
+                    "from interpretation and uncertainty."
+                )
+            else:
+                model_prompt += (
+                    "\nBiomedParse v1 generated no segmentation masks because "
+                    "all prompts were outside the selected dataset's supported "
+                    "target set. Do not infer localization from the overlay."
+                )
+            if unsupported_targets:
+                model_prompt += (
+                    "\nNo masks were generated for prompts outside the model's "
+                    "selected dataset's supported target set: "
+                    f"{', '.join(unsupported_targets)}."
+                )
+            if rejected_targets:
+                model_prompt += (
+                    "\nThese prompts failed the model's mask-statistics check "
+                    "and their masks were hidden: "
+                    f"{', '.join(rejected_targets)}."
+                )
         user_content = (
             litert_lm.Contents.of(model_prompt, *image_contents)
             if image_contents
@@ -1037,22 +1548,15 @@ if prompt:
         )
 
         with st.chat_message("user"):
-            st.markdown(prompt)
+            render_user_request(prompt, bool(attachments))
 
         with st.chat_message("assistant"):
             if attachments:
-                attachment_column, response_column = st.columns(
-                    [1, 1.15],
-                    gap="medium",
-                    vertical_alignment="top",
+                response_column = render_attachment_review_layout(
+                    attachments,
+                    f"{selected_history_id}-{len(st.session_state.turns)}",
+                    localization,
                 )
-                with attachment_column:
-                    st.caption("Attachments")
-                    render_attachment_previews(
-                        attachments,
-                        f"{selected_history_id}-{len(st.session_state.turns)}",
-                    )
-
                 with response_column:
                     if image_contents:
                         spinner_message = "Reviewing the attached image..."
@@ -1075,11 +1579,14 @@ if prompt:
                         )
                     )
 
-        st.session_state.turns.append({
+        turn = {
             "prompt": prompt,
             "response": response,
             "attachments": attachments,
-        })
+        }
+        if localization is not None:
+            turn["localization"] = localization
+        st.session_state.turns.append(turn)
 
         try:
             history_store.save_conversation(
@@ -1098,6 +1605,10 @@ if prompt:
     except DocumentReadError as error:
         st.error(str(error))
         logging.warning("Unable to read attached document: %s", error)
+
+    except biomedparse_client.BiomedParseError as error:
+        st.error(str(error))
+        logging.warning("BiomedParse could not segment the uploaded image: %s", error)
 
     except ValueError as error:
         st.error(str(error))

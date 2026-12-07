@@ -35,6 +35,34 @@ class HistoryStoreTests(unittest.TestCase):
                 "prompt": "Follow-up",
                 "response": "Another response",
                 "attachments": [],
+                "localization": {
+                    "model": "BiomedParse v1",
+                    "dataset": "X-Ray-Chest",
+                    "targets": ["left lung", "right lung"],
+                    "mask_area_fraction": {
+                        "left lung": 0.24,
+                        "right lung": 0.23,
+                    },
+                    "overlay_png": b"\x89PNG\r\n\x1a\nlung overlay",
+                    "region_overlays": [
+                        {
+                            "target": "left lung",
+                            "mask_area_fraction": 0.24,
+                            "overlay_png": b"\x89PNG\r\n\x1a\nleft overlay",
+                            "duplicate_of": None,
+                            "status": "candidate",
+                            "detection_p_value": 0.8,
+                        },
+                        {
+                            "target": "right lung",
+                            "mask_area_fraction": 0.23,
+                            "overlay_png": b"\x89PNG\r\n\x1a\nright overlay",
+                            "duplicate_of": None,
+                            "status": "candidate",
+                            "detection_p_value": 0.8,
+                        },
+                    ],
+                },
             },
         ]
 
@@ -158,6 +186,7 @@ class HistoryStoreTests(unittest.TestCase):
         self.assertNotIn(b"report.pdf", database_bytes)
         self.assertNotIn(b"local document bytes", database_bytes)
         self.assertNotIn(b"Document text preview", database_bytes)
+        self.assertNotIn(b"lung overlay", database_bytes)
         self.assertEqual(
             history_store.load_conversation(
                 "conversation-1",

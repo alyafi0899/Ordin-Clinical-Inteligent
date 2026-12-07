@@ -164,13 +164,54 @@ def _serialize_turns(turns: List[Dict]) -> bytes:
                 stored_attachment["extracted_text"] = attachment["extracted_text"]
             stored_attachments.append(stored_attachment)
 
-        stored_turns.append(
-            {
-                "prompt": turn["prompt"],
-                "response": turn["response"],
-                "attachments": stored_attachments,
+        stored_turn = {
+            "prompt": turn["prompt"],
+            "response": turn["response"],
+            "attachments": stored_attachments,
+        }
+        localization = turn.get("localization")
+        if localization is not None:
+            stored_localization = {
+                "model": localization["model"],
+                "targets": localization["targets"],
+                "mask_area_fraction": localization["mask_area_fraction"],
+                "overlay_png": base64.b64encode(
+                    localization["overlay_png"]
+                ).decode("ascii"),
+                **(
+                    {"dataset": localization["dataset"]}
+                    if "dataset" in localization
+                    else {}
+                ),
             }
-        )
+            if "region_overlays" in localization:
+                stored_localization["region_overlays"] = [
+                    {
+                        "target": region["target"],
+                        "mask_area_fraction": region["mask_area_fraction"],
+                        "overlay_png": base64.b64encode(
+                            region["overlay_png"]
+                        ).decode("ascii"),
+                        "duplicate_of": region["duplicate_of"],
+                        **(
+                            {"status": region["status"]}
+                            if "status" in region
+                            else {}
+                        ),
+                        **(
+                            {
+                                "detection_p_value": region[
+                                    "detection_p_value"
+                                ]
+                            }
+                            if "detection_p_value" in region
+                            else {}
+                        ),
+                    }
+                    for region in localization["region_overlays"]
+                ]
+            stored_turn["localization"] = stored_localization
+        stored_turns.append(stored_turn)
     return json.dumps(
         {"turns": stored_turns},
         ensure_ascii=False,
@@ -203,13 +244,56 @@ def _deserialize_turns(payload: bytes) -> List[Dict]:
         else:
             attachments = []
 
-        turns.append(
-            {
-                "prompt": turn["prompt"],
-                "response": turn["response"],
-                "attachments": attachments,
+        decoded_turn = {
+            "prompt": turn["prompt"],
+            "response": turn["response"],
+            "attachments": attachments,
+        }
+        localization = turn.get("localization")
+        if localization is not None:
+            decoded_localization = {
+                "model": localization["model"],
+                "targets": localization["targets"],
+                "mask_area_fraction": localization["mask_area_fraction"],
+                "overlay_png": base64.b64decode(
+                    localization["overlay_png"],
+                    validate=True,
+                ),
+                **(
+                    {"dataset": localization["dataset"]}
+                    if "dataset" in localization
+                    else {}
+                ),
             }
-        )
+            if "region_overlays" in localization:
+                decoded_localization["region_overlays"] = [
+                    {
+                        "target": region["target"],
+                        "mask_area_fraction": region["mask_area_fraction"],
+                        "overlay_png": base64.b64decode(
+                            region["overlay_png"],
+                            validate=True,
+                        ),
+                        "duplicate_of": region["duplicate_of"],
+                        **(
+                            {"status": region["status"]}
+                            if "status" in region
+                            else {}
+                        ),
+                        **(
+                            {
+                                "detection_p_value": region[
+                                    "detection_p_value"
+                                ]
+                            }
+                            if "detection_p_value" in region
+                            else {}
+                        ),
+                    }
+                    for region in localization["region_overlays"]
+                ]
+            decoded_turn["localization"] = decoded_localization
+        turns.append(decoded_turn)
     return turns
 
 

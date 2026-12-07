@@ -248,7 +248,7 @@ Activate the virtual environment:
 cd "D:\Projects\OrdinClinicalChat"
 .\.venv\Scripts\Activate.ps1
 $env:ORDIN_MODEL_PATH = "D:\Models\MedGemma\medgemma-2-e4b-it.litertlm"
-streamlit run app.py
+python -m streamlit run app.py
 ```
 
 Open:
@@ -327,7 +327,7 @@ After the model and dependencies are installed:
 2. Disconnect from the internet or use a restricted network.
 3. Activate the virtual environment.
 4. Set `ORDIN_MODEL_PATH`.
-5. Run `streamlit run app.py`.
+5. Run `python -m streamlit run app.py`.
 6. Confirm that browser extensions or logging tools are not transmitting
    prompts or images externally.
 
