@@ -48,6 +48,10 @@ without a cloud model API.
 - Optional experimental BiomedParse v1 CPU 2D analysis across the worker's
   supported CT, MRI, X-ray, pathology, ultrasound, endoscopy, dermoscopy,
   fundus, and OCT datasets. Outputs are experimental and not diagnoses.
+- A staged implementation blueprint for adding local MedSigLIP, MedSAM2, HeAR,
+  and ECG-FM workers is available in
+  [docs/multimodal-ai/](./docs/multimodal-ai/README.md). This is documentation
+  only; those integrations are not implemented by this repository yet.
 - Streamlit server bound to `127.0.0.1`.
 - No external model API required after setup.
 
@@ -420,6 +424,10 @@ or WebP image at a time; it does not yet process native DICOM/NIfTI volumes or
 3D studies. See [BIOMEDPARSE_SETUP.md](./BIOMEDPARSE_SETUP.md) for setup.
 Outputs are experimental and not validated diagnoses.
 
+For the planned MedSigLIP, MedSAM2, HeAR, and ECG-FM integrations, see the
+[multimodal model integration blueprint](./docs/multimodal-ai/README.md). The
+blueprint does not imply these workers or workflows are currently available.
+
 This encryption does not replace device access controls or clinical privacy
 requirements. Do not use identifiable patient information; use de-identified
 test data and follow your organization's retention policy.
@@ -454,6 +462,8 @@ ordin-clinical-chat/
 |-- README.md
 |-- BIOMEDPARSE_SETUP.md
 |-- MEDGEMMA_OFFLINE_SETUP.md
+|-- docs/
+|   `-- multimodal-ai/   (planned model integration blueprint)
 |-- .streamlit/
 |   `-- config.toml
 |-- assets/
