@@ -45,6 +45,17 @@ def _configure_cpu_torch(torch):
     torch.cuda.current_device = lambda: torch.device("cpu")
 
 
+def _configure_huggingface_downloads(file_download):
+    original_http_get = file_download.http_get
+
+    def http_get_with_resilient_timeout(*args, **kwargs):
+        kwargs["timeout"] = max(kwargs.get("timeout") or 0, 300.0)
+        kwargs["max_retries"] = max(kwargs.get("max_retries") or 0, 5)
+        return original_http_get(*args, **kwargs)
+
+    file_download.http_get = http_get_with_resilient_timeout
+
+
 def _open_medical_image(image_data):
     from PIL import Image, ImageOps
 
@@ -105,8 +116,10 @@ def _load_model():
     os.chdir(repo)
 
     import torch
+    from huggingface_hub import file_download
 
     _configure_cpu_torch(torch)
+    _configure_huggingface_downloads(file_download)
 
     from modeling import build_model
     from modeling.BaseModel import BaseModel

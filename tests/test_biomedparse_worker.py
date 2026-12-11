@@ -1,7 +1,7 @@
 import io
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 from PIL import Image
@@ -47,6 +47,19 @@ class BiomedParseWorkerTests(unittest.TestCase):
 
         with self.assertRaisesRegex(RuntimeError, "Hide CUDA devices"):
             biomedparse_worker._configure_cpu_torch(fake_torch)
+
+    def test_huggingface_downloads_use_resilient_timeout_and_retries(self):
+        download = Mock(return_value="downloaded")
+        file_download = SimpleNamespace(http_get=download)
+
+        biomedparse_worker._configure_huggingface_downloads(file_download)
+
+        self.assertEqual(
+            file_download.http_get("url", object(), timeout=10, max_retries=0),
+            "downloaded",
+        )
+        self.assertEqual(download.call_args.kwargs["timeout"], 300)
+        self.assertEqual(download.call_args.kwargs["max_retries"], 5)
 
     def test_accepts_supported_image_and_rejects_unreadable_data(self):
         image = biomedparse_worker._open_medical_image(png_image_bytes())
