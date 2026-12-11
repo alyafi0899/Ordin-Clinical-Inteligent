@@ -48,10 +48,10 @@ def get_capabilities(service_url=DEFAULT_SERVICE_URL, timeout=5):
             "The BiomedParse worker does not expose modality capabilities. "
             "Restart it with the updated worker."
         ) from error
-    except (urllib.error.URLError, TimeoutError) as error:
+    except OSError as error:
         raise BiomedParseError(
-            "The local BiomedParse service is unavailable. Start the Docker service "
-            "and try again."
+            "The local BiomedParse service did not return a response. Check its "
+            "Docker logs and try again."
         ) from error
 
     if len(response_data) > MAX_CAPABILITIES_BYTES:
@@ -187,10 +187,10 @@ def segment_image_regions(
         except (json.JSONDecodeError, AttributeError):
             message = detail or f"HTTP {error.code}"
         raise BiomedParseError(f"BiomedParse rejected the image: {message}") from error
-    except (urllib.error.URLError, TimeoutError) as error:
+    except OSError as error:
         raise BiomedParseError(
-            "The local BiomedParse service is unavailable. Start the Docker service "
-            "and try again."
+            "The local BiomedParse service did not return a response. Check its "
+            "Docker logs and try again."
         ) from error
 
     if len(response_data) > MAX_RESPONSE_BYTES:

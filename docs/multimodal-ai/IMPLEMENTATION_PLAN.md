@@ -36,24 +36,24 @@ documented.
 
 ## Phase 1 — Contract, mock adapters, and resource lifecycle
 
-- [ ] Create a versioned JSON Schema for the common request envelope.
-- [ ] Create a versioned JSON Schema for the common response envelope and
+- [x] Create a versioned JSON Schema for the common request envelope.
+- [x] Create a versioned JSON Schema for the common response envelope and
   enumerate terminal statuses.
-- [ ] Define the first task IDs and modality-specific result schemas without
+- [x] Define the first task IDs and modality-specific result schemas without
   claiming unsupported outputs.
-- [ ] Define request size, response size, image dimensions, audio duration,
+- [x] Define request size, response size, image dimensions, audio duration,
   waveform length, timeout, concurrency, and artifact-retention limits.
-- [ ] Define a safe artifact ID/path convention; reject traversal, arbitrary
+- [x] Define a safe artifact ID/path convention; reject traversal, arbitrary
   paths, unknown IDs, and files outside the configured artifact root.
-- [ ] Implement a model capability record: model ID, checkpoint revision,
+- [x] Implement a model capability record: model ID, checkpoint revision,
   runtime, task IDs, supported formats, input limits, and license reference.
-- [ ] Implement deterministic routing for explicit UI selections; reject
+- [x] Implement deterministic routing for explicit UI selections; reject
   unsupported task/modality combinations before dispatch.
-- [ ] Add fake/mock workers for success, malformed JSON, unsupported input,
+- [x] Add fake/mock workers for success, malformed JSON, unsupported input,
   timeout, unavailable service, oversized response, and inference failure.
-- [ ] Test that failed or rejected workers never return success-shaped data and
+- [x] Test that failed or rejected workers never return success-shaped data and
   that failure messages are visible to the caller.
-- [ ] Document worker startup/shutdown and readiness without changing the
+- [x] Document worker startup/shutdown and readiness without changing the
   current BiomedParse interface.
 
 **Gate 1:** Contract validation and mock-router tests pass; no model packages
@@ -61,43 +61,46 @@ are required in the UI environment.
 
 ## Phase 2 — MedSigLIP image/text similarity
 
-- [ ] Verify the official checkpoint, license, model card, input format,
+- [x] Verify the official checkpoint, license, model card, input format,
   preprocessing, embedding API, and expected score semantics.
-- [ ] Pin the upstream source revision and create an isolated inference
+- [x] Pin the upstream source revision and create an isolated inference
   environment; record reproducible setup commands and package versions.
-- [ ] Download the checkpoint explicitly; record its revision/hash and keep it
+- [x] Download the checkpoint explicitly; record its revision/hash and keep it
   outside the repository.
-- [ ] Implement worker readiness and capability reporting without downloading
+- [x] Implement worker readiness and capability reporting without downloading
   weights on startup.
-- [ ] Implement image decode/format checks, dimension/pixel limits, safe
+- [x] Implement image decode/format checks, dimension/pixel limits, safe
   preprocessing, prompt-count/length limits, and deterministic request
   validation.
-- [ ] Implement image/text embedding inference and similarity calculation
+- [x] Implement image/text embedding inference and similarity calculation
   according to the official implementation; do not invent a probability
   interpretation.
-- [ ] Test one valid image and several text candidates; record raw values and
-  ordering in a reproducible test report.
+- [x] Run a synthetic image with three text candidates and confirm ranked raw
+  similarity output; this is an interface smoke test, not an evaluation.
+- [x] Verify CUDA availability in the real image and complete a real CUDA
+  inference request on the target machine.
 - [ ] Test malformed image, unsupported encoding, oversized image, empty prompt,
-  duplicate prompt, unavailable checkpoint, CPU/GPU behavior, and offline
-  restart.
-- [ ] Connect the model-specific client to the router and UI with explicit
+  duplicate prompt, unavailable checkpoint, CPU behavior, and offline restart.
+- [x] Connect the model-specific client to the router and UI with explicit
   **image/text similarity** selection and a visible experimental-result label.
-- [ ] Add a test proving similarity results are not described as diagnosis or
+- [x] Add a test proving similarity results are not described as diagnosis or
   calibrated probabilities.
 
 **Gate 2:** Local, offline smoke test succeeds from the UI; schema and negative
-tests pass; no content leaves the machine.
+tests pass; no content leaves the machine. The live client smoke test passed,
+but a browser UI walkthrough and offline restart have not been verified.
 
 ## Phase 3 — MedSAM2 segmentation
 
-- [ ] Verify official MedSAM2 setup, supported input types, interaction/prompt
-  requirements, checkpoint terms, memory needs, and expected output geometry.
-- [ ] Create a separate pinned environment; do not modify the existing
+- [x] Verify the pinned MedSAM2 source, checkpoint terms, supported image
+  types, and one-box prompt contract.
+- [x] Create a separate pinned environment; do not modify the existing
   BiomedParse or MedGemma dependencies to satisfy it.
-- [ ] Record an environment lock/commit and a separate checkpoint revision.
-- [ ] Start with the narrowest supported 2D inference path and a non-identifiable
-  sample; defer 3D until 2D output and spatial metadata are tested.
-- [ ] Implement strict input validation. For any future volume input, specify
+- [x] Record the pinned environment, source commit, checkpoint revision, and
+  checkpoint SHA-256.
+- [x] Run the narrow one-frame 2D path on a synthetic, non-identifiable image;
+  defer 3D until real geometry and memory behavior are validated.
+- [x] Implement strict input validation. For any future volume input, specify
   spacing, orientation, axis order, affine/header handling, dimensions, and
   accepted file formats before enabling it.
 - [ ] Emit the mask as a local artifact with dimensions, dtype, label semantics,
@@ -107,66 +110,37 @@ tests pass; no content leaves the machine.
 - [ ] Test empty masks, all-foreground masks, prompt mismatch, invalid metadata,
   out-of-memory, timeout, response size limit, and artifact cleanup.
 - [ ] Measure peak VRAM and runtime for the chosen supported input sizes.
-- [ ] Add the adapter and explicit segmentation controls to the UI; require a
+- [x] Add the adapter and explicit segmentation controls to the UI; require a
   user-confirmed task/prompt and show the original image with the mask.
-- [ ] Verify MedGemma receives only a concise summary and artifact metadata,
-  not an unsupported interpretation of pixels or mask.
+- [x] Keep the mask separate from MedGemma's response and chat context; no
+  pixel-level interpretation is handed off.
 
 **Gate 3:** Spatially correct output and failure cases are demonstrated on
-documented test inputs; 3D remains disabled unless separately gated.
+representative documented inputs; 3D remains disabled unless separately gated.
+This gate is not passed: synthetic smoke tests do not establish spatial
+accuracy, peak memory, or clinical utility.
 
-## Phase 4 — HeAR audio embeddings
+## Phase 4 — Path Foundation embeddings
 
-- [ ] Verify the official HeAR model/checkpoint source, terms, input sample
-  requirements, supported audio duration, sample rate, channel handling,
-  preprocessing, embedding output, and offline availability.
-- [ ] Create an isolated pinned environment and document CPU/GPU/runtime
-  behavior.
-- [ ] Implement audio MIME/container checks, safe decode, sample-rate/channel
-  normalization exactly as the official model expects, duration and size caps,
-  and malformed/empty audio rejection.
-- [ ] Prove deterministic embedding extraction on a permitted test clip; record
-  embedding shape/dtype and preprocessing metadata, not patient-identifying
-  audio.
-- [ ] Verify the embedding API and output are offline after checkpoint
-  provisioning.
-- [ ] Add an audio-embedding task to the router/UI; do not add a diagnostic
-  acoustic classifier in this phase.
-- [ ] Test unsupported codec, clipping, silence, too-short/too-long audio,
-  corrupt input, missing checkpoint, timeout, and response size.
-- [ ] If a downstream classifier is later proposed, create a separate task,
-  checkpoint/version record, label map, dataset protocol, calibration/evaluation
-  plan, and approval gate before implementation.
+- [x] Pin the official Path Foundation source revision and create a separate
+  TensorFlow/Keras Docker worker.
+- [x] Define exact 224 x 224 H&E patch input, 384-dimensional float32 output,
+  local artifact references, and no downstream classifier.
+- [x] Verify the exact Hugging Face checkpoint revision/hash.
+- [x] Record HAI-DEF terms as accepted by the target operator.
+- [x] Provision the checkpoint explicitly outside Git and verify local-only load.
+- [x] Run valid and wrong-size interface tests; [ ] run full malformed,
+  unavailable, timeout, and offline tests.
+- [ ] Record checkpoint revision, runtime, CPU/GPU behavior, memory, and latency.
+- [ ] Add no diagnostic head until a separate task, validation, and approval gate.
 
-**Gate 4:** Embedding-only path passes validation; no clinical label or
-diagnostic interpretation is exposed.
+**Gate 4:** Embedding extraction is reproducible and H&E patch assumptions are
+visible; no tissue diagnosis or downstream classifier is exposed.
 
-## Phase 5 — ECG-FM embeddings and optional task head
+## HeAR and ECG-FM
 
-- [ ] Verify the official ECG-FM checkpoint, terms, upstream fairseq-signals
-  revision, supported leads, waveform sampling rate, units, sequence length,
-  channel order, and preprocessing.
-- [ ] Confirm current Python/PyTorch/CUDA requirements and buildability on the
-  target platform before choosing Windows or WSL2 for the worker.
-- [ ] Pin a compatible fairseq-signals commit and isolated environment; save
-  install/build logs and avoid unpinned `main` for reproducible deployments.
-- [ ] Define a strict waveform input schema with lead names, sample rate,
-  units, length, and quality/metadata flags.
-- [ ] Validate/reject missing leads, unexpected lead order, invalid sample rate,
-  non-finite values, empty signal, and excessive duration. Do not silently
-  resample or infer missing leads.
-- [ ] Run a documented ECG embedding smoke test and record shape/dtype,
-  preprocessing, latency, memory, and checkpoint revision.
-- [ ] Test offline restart, checkpoint failure, invalid waveforms, timeout,
-  worker crash, and resource contention with MedGemma.
-- [ ] Add an explicit ECG embedding UI task; do not claim classification from
-  embeddings.
-- [ ] For any downstream classifier, document the exact task/checkpoint,
-  patient-level data split, external evaluation, label mapping, threshold
-  selection, calibration, and human-review rules before exposing it.
-
-**Gate 5:** Embedding extraction is reproducible and waveform assumptions are
-visible; optional classification is still disabled until separately approved.
+HeAR and ECG-FM integration are explicitly out of scope for this project and
+are not implemented or enabled.
 
 ## Phase 6 — Orchestration and MedGemma handoff
 

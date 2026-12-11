@@ -23,20 +23,19 @@ Browser
 Streamlit / Ordin (Windows)
   |-- MedGemma via existing LiteRT-LM integration
   |-- deterministic local tool router
-  |      |-- existing BiomedParse adapter -> Docker CPU worker
-  |      |-- MedSigLIP worker
-  |      |-- MedSAM2 worker
-  |      |-- HeAR worker
-  |      `-- ECG-FM worker
+  |      |-- existing BiomedParse adapter -> existing Docker/WSL2 CPU worker
+  |      |-- MedSigLIP -> separate Docker profile, loopback-only port
+  |      |-- MedSAM2 -> separate Docker profile, loopback-only port
+  |      `-- Path Foundation -> separate Docker profile, loopback-only port
   `-- bounded local artifact store
 
 Worker ports are exposed only on host loopback; a container listener may bind
 to its container interfaces. Each worker owns its model-specific runtime.
 ```
 
-The router can initially be a small Python module in the Streamlit process that
+The router is initially a small Python module in the Streamlit process that
 calls the existing BiomedParse client and new model-specific clients. Use
-separate worker processes/environments for incompatible framework stacks.
+separate Dockerized worker containers/processes for incompatible framework stacks.
 Introduce a standalone router service only if process isolation, lifecycle
 management, or multiple UI clients require it.
 
@@ -136,12 +135,9 @@ The common envelope is shared; `result` remains task-specific:
 - **MedSAM2:** segmentation metadata, image/volume dimensions, spatial
   metadata status, prompt/input description, and artifact references for masks
   and previews. Preserve the source geometry where the format supports it.
-- **HeAR:** embedding metadata (dimensions, dtype, model/checkpoint), audio
-  preprocessing, and optional downstream task output only when a separately
-  validated classifier exists.
-- **ECG-FM:** embedding metadata, waveform/lead/sample-rate metadata, and
-  optional downstream task output only when its task checkpoint and label
-  mapping are documented and validated.
+- **Path Foundation:** 384-dimensional embedding metadata, exact 224 x 224 H&E
+  patch preprocessing, dtype, and a bounded artifact reference. No downstream
+  classifier or diagnosis is enabled.
 
 Do not place large embeddings or masks inline in chat history. Store outputs in
 a bounded local artifact directory, return an opaque artifact ID, and make the
@@ -152,6 +148,16 @@ persistence.
 ## 4. Environment and resource isolation
 
 - Keep the existing Windows UI/MedGemma environment stable.
+- Deploy MedSigLIP, MedSAM2, and Path Foundation as separate Docker images and
+  Compose profiles. Starting a profile starts only that model's worker.
+- Publish worker ports only as `127.0.0.1:<host-port>:<container-port>`.
+  Do not use host networking, privileged mode, Docker-socket mounts, or LAN/public
+  exposure.
+- Keep checkpoints and caches in named/persistent host volumes with environment
+  variable paths. Never download checkpoints during image builds or ordinary
+  startup. Initial provisioning may require network access and gated-license approval.
+- Mock Phase 1 workers use stdlib-only containers and do not prove model
+  inference, license access, checkpoint availability, GPU support, or performance.
 - Create a separate, reproducible environment for each model family unless a
   tested compatibility matrix proves that sharing is safe.
 - Pin upstream repository commits, Python/runtime versions, and model
@@ -164,6 +170,12 @@ persistence.
   shutdown, and error reporting.
 - Serialize GPU-heavy tasks or enforce a documented VRAM budget. MedGemma and a
   segmentation model may compete for the same GPU.
+- Phase 1 serializes dispatch through the router with an in-process lock. Future
+  GPU-heavy releases must retain serialization or reject when capacity is
+  unavailable. The router must report the selected device and support status;
+  it must never silently fall back from GPU to CPU.
+- MedSAM2 3D is disabled until target-machine memory, Docker GPU passthrough,
+  upstream support, geometry, and end-to-end resource behavior are verified.
 - Do not download checkpoints during application startup. Installation and
   runtime startup are separate steps.
 

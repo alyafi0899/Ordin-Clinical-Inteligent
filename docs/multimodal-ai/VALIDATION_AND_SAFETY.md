@@ -98,6 +98,13 @@ task-specific acceptance criteria before evaluating results.
   diagnostic log.
 - GPU contention: queue, serialize, or reject according to a documented policy;
   never let resource exhaustion silently corrupt another result.
+- Docker GPU passthrough was verified on the current host with the MedSigLIP
+  CUDA image. With MedSigLIP and MedSAM2 loaded, sequential synthetic smoke
+  tests observed about 4.3 GiB GPU memory in use. This point-in-time check is
+  not a capacity guarantee for larger inputs or concurrent workloads. Verify
+  WSL2/NVIDIA passthrough, RAM/VRAM/disk capacity, checkpoint access, and terms
+  on every other target. Mock workers are never GPU-ready or clinically
+  validated.
 - Cancellation: stop waiting and clean temporary artifacts where possible.
 - Model update: require a new version record and rerun regression/evaluation
   gates; do not silently replace checkpoint files.

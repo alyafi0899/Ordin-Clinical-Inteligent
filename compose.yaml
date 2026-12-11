@@ -1,5 +1,6 @@
 services:
   biomedparse:
+    profiles: ["biomedparse"]
     build:
       context: .
       dockerfile: docker/Dockerfile
@@ -32,6 +33,180 @@ services:
       retries: 3
       start_period: 30m
 
+  medsiglip-mock:
+    profiles: ["medsiglip-mock"]
+    build:
+      context: docker/mock-workers/medsiglip
+      dockerfile: Dockerfile
+    ports:
+      - "127.0.0.1:8781:8791"
+    environment:
+      ORDIN_MOCK_MODEL: medsiglip
+      ORDIN_MOCK_PORT: "8791"
+      ORDIN_CHECKPOINT_PATH: /data/checkpoints/medsiglip
+      ORDIN_CACHE_PATH: /data/cache/medsiglip
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUNBUFFERED: "1"
+    volumes:
+      - medsiglip-checkpoints:/data/checkpoints/medsiglip
+      - medsiglip-cache:/data/cache/medsiglip
+    tmpfs:
+      - /tmp
+    read_only: true
+    restart: "no"
+    init: true
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8791/health', timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    stop_grace_period: 5s
+
+  medsiglip:
+    profiles: ["medsiglip"]
+    build:
+      context: docker/medsiglip
+      dockerfile: Dockerfile
+      args:
+        MEDSIGLIP_SOURCE_REVISION: "56b1447e925bb2307a680c1f82d3e34655627208"
+    ports:
+      - "127.0.0.1:8781:8781"
+    environment:
+      ORDIN_MEDSIGLIP_PORT: "8781"
+      MEDSIGLIP_CHECKPOINT_PATH: /data/checkpoints/medsiglip
+      MEDSIGLIP_CHECKPOINT_REVISION: ${MEDSIGLIP_CHECKPOINT_REVISION:-not-provisioned}
+      MEDSIGLIP_DEVICE: ${MEDSIGLIP_DEVICE:-cuda}
+      HF_HOME: /data/cache/medsiglip
+      HUGGINGFACE_HUB_CACHE: /data/cache/medsiglip/hub
+      HF_TOKEN: ${HF_TOKEN:-}
+      HUGGING_FACE_HUB_TOKEN: ${HF_TOKEN:-}
+    volumes:
+      - ${MEDSIGLIP_HOST_CHECKPOINT:-./data/models/medsiglip}:/data/checkpoints/medsiglip:ro
+      - medsiglip-cache:/data/cache/medsiglip
+    tmpfs:
+      - /tmp
+    read_only: true
+    restart: "no"
+    init: true
+    gpus: all
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8781/health', timeout=8)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 2m
+    stop_grace_period: 30s
+
+  medsam2-mock:
+    profiles: ["medsam2-mock"]
+    build:
+      context: docker/mock-workers/medsam2
+      dockerfile: Dockerfile
+    ports:
+      - "127.0.0.1:8782:8792"
+    environment:
+      ORDIN_MOCK_MODEL: medsam2
+      ORDIN_MOCK_PORT: "8792"
+      ORDIN_CHECKPOINT_PATH: /data/checkpoints/medsam2
+      ORDIN_CACHE_PATH: /data/cache/medsam2
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUNBUFFERED: "1"
+    volumes:
+      - medsam2-checkpoints:/data/checkpoints/medsam2
+      - medsam2-cache:/data/cache/medsam2
+    tmpfs:
+      - /tmp
+    read_only: true
+    restart: "no"
+    init: true
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8792/health', timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    stop_grace_period: 5s
+
+  medsam2:
+    profiles: ["medsam2"]
+    build:
+      context: docker/medsam2
+      dockerfile: Dockerfile
+      args:
+        MEDSAM2_SOURCE_REVISION: "332f30d420f1d1b08e2a79b3ae6a602458808383"
+    ports:
+      - "127.0.0.1:8782:8782"
+    environment:
+      ORDIN_MEDSAM2_PORT: "8782"
+      MEDSAM2_CHECKPOINT_PATH: /data/checkpoints/medsam2/MedSAM2_latest.pt
+      MEDSAM2_CHECKPOINT_REVISION: ${MEDSAM2_CHECKPOINT_REVISION:-e4a6f35edd7e091619cbc0750f462f1574e23955}
+      MEDSAM2_DEVICE: ${MEDSAM2_DEVICE:-cuda}
+      MEDSAM2_2D_ENABLED: ${MEDSAM2_2D_ENABLED:-false}
+      MEDSAM2_ARTIFACT_ROOT: /data/artifacts
+      HF_HOME: /data/cache/medsam2
+      HUGGINGFACE_HUB_CACHE: /data/cache/medsam2/hub
+    volumes:
+      - ${MEDSAM2_HOST_CHECKPOINT:-./data/models/medsam2}:/data/checkpoints/medsam2:ro
+      - medsam2-cache:/data/cache/medsam2
+      - medsam2-artifacts:/data/artifacts
+    tmpfs:
+      - /tmp
+    read_only: true
+    restart: "no"
+    init: true
+    gpus: all
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8782/health', timeout=8)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 2m
+    stop_grace_period: 30s
+
+  path-foundation:
+    profiles: ["path-foundation"]
+    build:
+      context: docker/path-foundation
+      dockerfile: Dockerfile
+      args:
+        PATH_FOUNDATION_SOURCE_REVISION: "8d414244d17b9fd524b834a5abd4db5f28b59ed3"
+    ports:
+      - "127.0.0.1:8785:8785"
+    environment:
+      ORDIN_PATH_FOUNDATION_PORT: "8785"
+      PATH_FOUNDATION_CHECKPOINT_PATH: /data/checkpoints/path-foundation
+      PATH_FOUNDATION_CHECKPOINT_REVISION: ${PATH_FOUNDATION_CHECKPOINT_REVISION:-b50f2be6f055ea6ea8719f467ab44b38f37e2142}
+      PATH_FOUNDATION_DEVICE: ${PATH_FOUNDATION_DEVICE:-cpu}
+      PATH_FOUNDATION_ARTIFACT_ROOT: /data/artifacts
+      HF_HOME: /data/cache/path-foundation
+      HUGGINGFACE_HUB_CACHE: /data/cache/path-foundation/hub
+      HF_TOKEN: ${HF_TOKEN:-}
+      HUGGING_FACE_HUB_TOKEN: ${HF_TOKEN:-}
+    volumes:
+      - ${PATH_FOUNDATION_HOST_CHECKPOINT:-./data/models/path-foundation}:/data/checkpoints/path-foundation:ro
+      - path-foundation-cache:/data/cache/path-foundation
+      - path-foundation-artifacts:/data/artifacts
+    tmpfs:
+      - /tmp
+    read_only: true
+    restart: "no"
+    init: true
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8785/health', timeout=8)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 2m
+    stop_grace_period: 30s
+
 volumes:
   biomedparse-pretrained:
   biomedparse-huggingface:
+  medsiglip-checkpoints:
+  medsiglip-cache:
+  medsam2-checkpoints:
+  medsam2-cache:
+  medsam2-artifacts:
+  path-foundation-cache:
+  path-foundation-artifacts:

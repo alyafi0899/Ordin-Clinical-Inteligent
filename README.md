@@ -49,10 +49,9 @@ without a cloud model API.
   worker's
   supported CT, MRI, X-ray, pathology, ultrasound, endoscopy, dermoscopy,
   fundus, and OCT datasets. Outputs are experimental and not diagnoses.
-- A staged implementation blueprint for adding local MedSigLIP, MedSAM2, HeAR,
-  and ECG-FM workers is available in
-  [docs/multimodal-ai/](./docs/multimodal-ai/README.md). This is documentation
-  only; those integrations are not implemented by this repository yet.
+- The multimodal contract/router and mock Docker profiles remain available for
+  isolated tests. Real MedSigLIP, MedSAM2 2D, and Path Foundation workers run in
+  separate optional Docker profiles. Mock profiles do not perform inference.
 - Streamlit server bound to `127.0.0.1`.
 - No external model API required after setup.
 
@@ -425,9 +424,67 @@ or WebP image at a time; it does not yet process native DICOM/NIfTI volumes or
 3D studies. See [BIOMEDPARSE_SETUP.md](./BIOMEDPARSE_SETUP.md) for setup.
 Outputs are experimental and not validated diagnoses.
 
-For the planned MedSigLIP, MedSAM2, HeAR, and ECG-FM integrations, see the
-[multimodal model integration blueprint](./docs/multimodal-ai/README.md). The
-blueprint does not imply these workers or workflows are currently available.
+The stdlib-only mock workers have separate profiles for testing:
+
+```powershell
+docker compose --profile medsiglip-mock up -d medsiglip-mock
+docker compose --profile medsam2-mock up -d medsam2-mock
+```
+
+Each mock publishes only to `127.0.0.1`, uses a separate build context, and
+performs no model download or inference. Stop it with
+`docker compose stop medsiglip-mock` or `docker compose stop medsam2-mock`.
+Do not use `down --volumes` unless deleting every project volume is intended.
+
+## Real model workers
+
+```powershell
+$env:MEDSIGLIP_CHECKPOINT_REVISION = "9cea28a1a1195f665105faa6e8544c112fd960a4"
+$env:MEDSIGLIP_DEVICE = "cuda"
+docker compose --profile medsiglip up -d medsiglip
+```
+
+MedSigLIP runs `image_text_similarity` from a host-staged checkpoint and does
+not download weights at startup. The checkpoint revision and SHA-256 are
+recorded in [MEDSIGLIP_SETUP.md](./MEDSIGLIP_SETUP.md). On this host, a
+three-candidate synthetic-image CUDA smoke test succeeded. Scores are raw
+similarities, not probabilities or diagnoses.
+
+The MedSAM2 2D mask action uses one image and supplies a box spanning the full
+image automatically; users do not enter pixel coordinates. The worker contract
+remains one 2D box prompt:
+
+```powershell
+$env:MEDSAM2_CHECKPOINT_REVISION = "e4a6f35edd7e091619cbc0750f462f1574e23955"
+$env:MEDSAM2_2D_ENABLED = "true"
+$env:MEDSAM2_DEVICE = "cuda"
+docker compose --profile medsam2 up -d medsam2
+```
+
+The worker does not download weights at startup. A synthetic 2D smoke test
+returned a mask artifact at the input dimensions. The weights are restricted
+to research and education; do not use them for clinical decisions or patient
+care. 3D and video remain disabled. See
+[MEDSAM2_SETUP.md](./MEDSAM2_SETUP.md).
+
+Path Foundation is available as a separate embedding-only Docker worker:
+
+```powershell
+docker compose --profile path-foundation up -d path-foundation
+```
+
+It accepts only exact 224 x 224 H&E pathology patches and returns a bounded
+384-dimensional embedding artifact. The current worker is healthy on CPU with
+checkpoint revision `b50f2be6f055ea6ea8719f467ab44b38f37e2142`. It does not
+create tissue diagnoses or downstream classifiers.
+
+All three real worker endpoints were verified healthy on this host. MedSigLIP
+and MedSAM2 use the RTX 4060 Laptop GPU; Path Foundation uses CPU. The GPU
+workers were smoke-tested sequentially and used about 4.3 GiB together after
+loading. This is a point-in-time measurement, not a VRAM quota or capacity
+guarantee. Health and synthetic smoke tests do not establish model accuracy,
+clinical validity, or suitability for patient care. See the
+[multimodal model integration blueprint](./docs/multimodal-ai/README.md).
 
 This encryption does not replace device access controls or clinical privacy
 requirements. Do not use identifiable patient information; use de-identified

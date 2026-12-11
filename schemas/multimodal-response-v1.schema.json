@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ordin.local/schemas/multimodal-response-v1.schema.json",
+  "title": "Ordin multimodal response",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "request_id", "status", "model", "task", "result", "artifacts", "warnings", "timing_ms"],
+  "properties": {
+    "schema_version": {"const": "1.0"},
+    "request_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{8,128}$"},
+    "status": {"enum": ["succeeded", "rejected", "failed", "timed_out", "unavailable"]},
+    "model": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "checkpoint_revision", "runtime"],
+      "properties": {
+        "id": {"type": "string"},
+        "checkpoint_revision": {"type": "string"},
+        "runtime": {"type": "string"}
+      }
+    },
+    "task": {"type": "string"},
+    "result": {"type": "object"},
+    "artifacts": {"type": "array", "items": {"type": "object"}},
+    "warnings": {"type": "array", "items": {"type": "string"}},
+    "error": {"type": "object"},
+    "timing_ms": {"type": "integer", "minimum": 0}
+  }
+}

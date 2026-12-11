@@ -223,7 +223,29 @@ class BiomedParseClientTests(unittest.TestCase):
 
         with self.assertRaisesRegex(
             biomedparse_client.BiomedParseError,
-            "service is unavailable",
+            "did not return a response",
+        ):
+            biomedparse_client.segment_image_regions(
+                b"test image", "X-Ray-Chest", ["left lung"]
+            )
+
+    @patch("biomedparse_client._LOCAL_OPENER.open")
+    def test_reports_capability_connection_reset_as_unavailable(self, open_request):
+        open_request.side_effect = ConnectionResetError("connection reset")
+
+        with self.assertRaisesRegex(
+            biomedparse_client.BiomedParseError,
+            "did not return a response",
+        ):
+            biomedparse_client.get_capabilities(timeout=1)
+
+    @patch("biomedparse_client._LOCAL_OPENER.open")
+    def test_reports_inference_connection_reset_as_unavailable(self, open_request):
+        open_request.side_effect = ConnectionResetError("connection reset")
+
+        with self.assertRaisesRegex(
+            biomedparse_client.BiomedParseError,
+            "did not return a response",
         ):
             biomedparse_client.segment_image_regions(
                 b"test image", "X-Ray-Chest", ["left lung"]

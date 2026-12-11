@@ -1,0 +1,9 @@
+huggingface-hub==0.33.2
+numpy==2.3.1
+Pillow==11.2.1
+protobuf==6.31.1
+pytorch-triton==3.3.1
+safetensors==0.5.3
+sentencepiece==0.2.0
+torch==2.7.1
+transformers==4.53.0

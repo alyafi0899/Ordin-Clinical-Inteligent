@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ordin.local/schemas/multimodal-task-results-v1.schema.json",
+  "title": "Ordin task-specific result shapes",
+  "type": "object",
+  "oneOf": [
+    {
+      "properties": {
+        "candidates": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["candidate_id", "text", "score", "rank"],
+            "properties": {
+              "candidate_id": {"type": "string"},
+              "text": {"type": "string"},
+              "score": {"type": "number"},
+              "rank": {"type": "integer", "minimum": 1}
+            }
+          }
+        },
+        "score_semantics": {"const": "raw_similarity_not_probability"},
+        "preprocessing": {"type": "object"}
+      },
+      "required": ["candidates", "score_semantics", "preprocessing"]
+    },
+    {
+      "properties": {
+        "dimensions": {"type": "object"},
+        "prompt": {"type": "object"},
+        "source_geometry": {"type": "string"},
+        "mask_artifact_id": {"type": "string"},
+        "preview_artifact_id": {"type": "string"}
+      },
+      "required": ["dimensions", "prompt", "source_geometry"]
+    },
+    {
+      "properties": {
+        "embedding_artifact_id": {"type": "string"},
+        "dimensions": {"const": 384},
+        "dtype": {"type": "string"},
+        "preprocessing": {"type": "object"}
+      },
+      "required": ["embedding_artifact_id", "dimensions", "dtype", "preprocessing"]
+    }
+  ]
+}

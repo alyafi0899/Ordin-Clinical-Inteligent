@@ -1,8 +1,8 @@
 # Ordin Multimodal Model Integration
 
 This documentation package is the implementation blueprint for adding
-MedSigLIP, MedSAM2, HeAR, and ECG-FM to Ordin alongside MedGemma and the
-existing BiomedParse integration.
+MedSigLIP, MedSAM2, and Path Foundation to Ordin alongside MedGemma and the
+existing BiomedParse integration. HeAR and ECG-FM are explicitly out of scope.
 
 It describes a staged, local-first research prototype. It is not evidence that
 the models are installed, validated, clinically safe, or ready for patient
@@ -67,9 +67,7 @@ use. Verify the exact checkpoint/revision before downloading it.
 
 - [Google Health MedSigLIP repository](https://github.com/Google-Health/medsiglip)
 - [MedSAM2 repository](https://github.com/bowang-lab/MedSAM2)
-- [Google Health HeAR repository](https://github.com/Google-Health/hear)
-- [ECG-FM repository](https://github.com/bowang-lab/ecg-fm)
-- [fairseq-signals repository](https://github.com/Jwoo5/fairseq-signals)
+- [Google Health Path Foundation repository](https://github.com/Google-Health/path-foundation)
 - [MedGemma setup in this repository](../../MEDGEMMA_OFFLINE_SETUP.md)
 - [Existing BiomedParse setup in this repository](../../BIOMEDPARSE_SETUP.md)
 

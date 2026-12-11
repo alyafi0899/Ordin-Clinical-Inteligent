@@ -1,0 +1,4 @@
+huggingface-hub==0.33.2
+numpy==1.26.4
+Pillow==11.2.1
+tensorflow-cpu==2.18.0

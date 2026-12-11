@@ -1,16 +1,23 @@
 
 import base64
+import json
 import mimetypes
 import os
 import logging
 import tempfile
+import urllib.error
+import urllib.request
 from uuid import uuid4
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import streamlit as st
 import litert_lm
 import history_store
 import biomedparse_client
+import medsiglip_client
+import medsam2_client
+import path_foundation_client
 from document_parser import (
     DocumentReadError,
     SUPPORTED_DOCUMENT_EXTENSIONS,
@@ -32,6 +39,12 @@ IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
 SUPPORTED_FILE_TYPES = [
     "png", "jpg", "jpeg", "webp", "pdf", "docx", "txt", "md",
 ]
+IMAGE_CAPABILITIES = (
+    ("biomedparse_enabled", "Analyze image regions"),
+    ("medsiglip_enabled", "Compare with descriptions"),
+    ("medsam2_enabled", "Create a 2D mask"),
+    ("path_foundation_enabled", "Extract tissue features"),
+)
 LOGO_PATH = Path(__file__).resolve().parent / "assets" / "logo.png"
 LOGO_DATA_URI = (
     "data:image/png;base64,"
@@ -79,9 +92,61 @@ st.set_page_config(
 )
 
 
-@st.cache_data(ttl=30, show_spinner=False)
+@st.cache_data(ttl=15, show_spinner=False)
 def load_biomedparse_capabilities():
-    return biomedparse_client.get_capabilities()
+    return biomedparse_client.get_capabilities(timeout=1)
+
+
+@st.cache_data(ttl=15, show_spinner=False)
+def load_worker_health(service_url):
+    try:
+        parsed = urlsplit(service_url)
+    except ValueError:
+        return {"status": "unavailable"}
+    if (
+        parsed.scheme != "http"
+        or parsed.hostname != "127.0.0.1"
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.query
+        or parsed.fragment
+        or parsed.path not in {"", "/"}
+    ):
+        return {"status": "unavailable"}
+
+    request = urllib.request.Request(
+        f"{service_url.rstrip('/')}/health",
+        headers={"Accept": "application/json"},
+        method="GET",
+    )
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(request, timeout=1) as response:
+            raw = response.read(64 * 1024 + 1)
+    except (urllib.error.URLError, TimeoutError):
+        return {"status": "unavailable"}
+
+    if len(raw) > 64 * 1024:
+        return {"status": "unavailable"}
+    try:
+        health = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return {"status": "unavailable"}
+    return health if isinstance(health, dict) else {"status": "unavailable"}
+
+
+def worker_is_ready(health, require_2d=False):
+    return (
+        health.get("status") == "ready"
+        and health.get("mock") is False
+        and health.get("checkpoint_loaded") is True
+        and health.get("device_supported") is True
+        and (not require_2d or health.get("2d_enabled") is True)
+    )
+
+
+def clear_capability(key):
+    st.session_state[key] = False
 
 
 # ============================================================
@@ -226,6 +291,83 @@ st.markdown(
             margin-right: auto;
             max-width: 780px;
             width: calc(100% - 24px);
+        }
+
+        .st-key-composer-input-row {
+            position: relative;
+            width: 100%;
+        }
+
+        .st-key-capability-menu button {
+            background: transparent;
+            border: 0;
+            border-radius: 50%;
+            height: 36px;
+            min-height: 36px;
+            min-width: 36px;
+            padding: 0 !important;
+            width: 36px;
+        }
+
+        .st-key-capability-menu button [data-testid="stIconMaterial"] {
+            display: none !important;
+        }
+
+        .st-key-capability-menu {
+            left: 9px;
+            position: absolute;
+            top: 50%;
+            transform: translateY(-50%);
+            width: 36px;
+            z-index: 10;
+        }
+
+        .st-key-capability-menu button p {
+            font-size: 20px;
+            line-height: 1;
+            margin: 0;
+        }
+
+        [data-testid="stChatInput"] textarea {
+            padding-left: 3.25rem !important;
+        }
+
+        .st-key-capability-chips {
+            margin: 3px auto 0;
+            max-width: 780px;
+            width: calc(100% - 24px);
+        }
+
+        .st-key-capability-chips [data-testid="stHorizontalBlock"] {
+            align-items: center;
+            justify-content: flex-start;
+        }
+
+        .st-key-capability-chips [data-testid="column"] {
+            flex: 0 0 auto !important;
+            min-width: 0 !important;
+            width: auto !important;
+        }
+
+        .st-key-capability-chips button {
+            background: rgba(93, 212, 193, 0.09);
+            border: 1px solid rgba(93, 212, 193, 0.25);
+            border-radius: 999px;
+            color: #b6eee4;
+            font-size: 12px;
+            min-height: 32px;
+            max-width: 100%;
+            padding: 3px 11px;
+            text-align: left;
+            transition: background 140ms ease, border-color 140ms ease;
+            width: fit-content !important;
+        }
+
+        .st-key-capability-chips button:hover {
+            background: rgba(93, 212, 193, 0.16);
+            border-color: rgba(93, 212, 193, 0.48);
+            color: #e8fffa;
+            transform: none;
         }
 
         .composer-model {
@@ -536,6 +678,16 @@ st.markdown(
             }
         }
 
+        @media (max-width: 640px) {
+            .st-key-capability-chips [data-testid="stHorizontalBlock"] {
+                flex-wrap: wrap;
+            }
+
+            .st-key-capability-chips [data-testid="column"] {
+                max-width: 100% !important;
+            }
+        }
+
         footer {
             visibility: hidden;
         }
@@ -569,6 +721,27 @@ if "confirm_delete_history_id" not in st.session_state:
 
 if "pending_prompt" not in st.session_state:
     st.session_state.pending_prompt = None
+
+if "pending_uploads" not in st.session_state:
+    st.session_state.pending_uploads = []
+
+if "composer_upload_widget_key" not in st.session_state:
+    st.session_state["composer_upload_widget_key"] = (
+        "composer_attachments_" + uuid4().hex
+    )
+
+if "clear_composer_uploads" not in st.session_state:
+    st.session_state["clear_composer_uploads"] = False
+
+if st.session_state["clear_composer_uploads"]:
+    st.session_state.pop(st.session_state["composer_upload_widget_key"], None)
+    st.session_state["composer_upload_widget_key"] = (
+        "composer_attachments_" + uuid4().hex
+    )
+    st.session_state["clear_composer_uploads"] = False
+
+if "pending_medsam2_submission" not in st.session_state:
+    st.session_state.pending_medsam2_submission = None
 
 if "biomedparse_confirmation_reset" not in st.session_state:
     st.session_state.biomedparse_confirmation_reset = False
@@ -689,49 +862,6 @@ with st.sidebar:
 
     st.divider()
 
-    st.markdown("### Experimental imaging")
-    biomedparse_datasets = {}
-    st.checkbox(
-        "Use BiomedParse 2D analysis",
-        key="biomedparse_enabled",
-    )
-    if st.session_state.biomedparse_enabled:
-        try:
-            biomedparse_datasets = load_biomedparse_capabilities()
-        except biomedparse_client.BiomedParseError as error:
-            st.warning(str(error))
-            biomedparse_datasets = {}
-
-        if biomedparse_datasets:
-            selected_dataset = st.selectbox(
-                "2D modality / dataset",
-                options=sorted(biomedparse_datasets),
-                format_func=lambda value: value.replace("-", " · "),
-                key="biomedparse_dataset",
-            )
-            supported_targets = biomedparse_datasets[selected_dataset]
-            st.caption(
-                "Available target prompts: " + ", ".join(supported_targets)
-            )
-            st.text_area(
-                "Targets to analyze (one per line)",
-                value="\n".join(supported_targets),
-                height=110,
-                key=f"biomedparse_targets_{selected_dataset}",
-                help=(
-                    "Only target labels supported for the selected dataset are "
-                    "processed. Up to 32 targets can be analyzed per image."
-                ),
-            )
-            st.caption(
-                "BiomedParse v1 2D segmentation, detection and recognition across "
-                "its supported datasets. Outputs are experimental, not diagnoses."
-            )
-    else:
-        st.session_state["biomedparse_image_confirmed"] = False
-
-    st.divider()
-
     if st.button(
         "＋  New chat",
         use_container_width=True,
@@ -749,6 +879,8 @@ with st.sidebar:
         st.session_state.selected_history_id = ACTIVE_HISTORY_ID
         st.session_state.confirm_delete_history_id = None
         st.session_state.pending_prompt = None
+        st.session_state.pending_uploads = []
+        st.session_state.pending_medsam2_submission = None
 
         st.rerun()
 
@@ -929,20 +1061,13 @@ st.markdown(
 
 if not chat_enabled:
     st.session_state["biomedparse_image_confirmed"] = False
+    st.session_state["medsiglip_image_confirmed"] = False
+    st.session_state["medsam2_image_confirmed"] = False
+    st.session_state["path_foundation_image_confirmed"] = False
     st.subheader(history_label(selected_history_id))
     st.info(
         "Saved conversations are read-only. Start a new chat to continue with "
         "a fresh model context."
-    )
-
-if chat_enabled and st.session_state.get("biomedparse_enabled", False):
-    st.checkbox(
-        "I confirm the attached image is de-identified and matches the selected modality.",
-        key="biomedparse_image_confirmed",
-    )
-    st.caption(
-        "BiomedParse v1 here analyzes one 2D PNG, JPEG, or WebP image at a time. "
-        "DICOM/NIfTI volumes are not accepted in this integration."
     )
 
 
@@ -1213,7 +1338,7 @@ def render_image_localization(localization, source_image, key_prefix):
         )
     if rejected_count:
         st.info(
-            f"{rejected_count} mask(s) failed BiomedParse's documented "
+            f"{rejected_count} mask(s) failed the documented "
             "mask-statistics check (adjusted p-value below 0.05) and are hidden."
         )
 
@@ -1235,7 +1360,7 @@ def render_image_localization(localization, source_image, key_prefix):
             elif status == "rejected":
                 p_value = region.get("detection_p_value")
                 st.info(
-                    f"{region['target']}: rejected by BiomedParse's "
+                    f"{region['target']}: rejected by the documented "
                     "mask-statistics check "
                     f"(adjusted p-value {p_value:.4g})."
                 )
@@ -1302,6 +1427,39 @@ def render_user_request(prompt, has_attachments):
         st.markdown(prompt)
 
 
+@st.dialog("Confirm candidate mask")
+def confirm_medsam2_submission():
+    pending = st.session_state.get("pending_medsam2_submission")
+    if not isinstance(pending, dict):
+        return
+
+    st.write(
+        "Before creating a candidate mask, confirm the image is de-identified. "
+        "The full image is processed automatically."
+    )
+    confirmed = st.checkbox(
+        "I confirm the attached image is de-identified.",
+        key="medsam2_submit_confirmed",
+    )
+    confirm_column, cancel_column = st.columns(2)
+    with confirm_column:
+        if st.button(
+            "Confirm and create mask",
+            disabled=not confirmed,
+            type="primary",
+            use_container_width=True,
+        ):
+            st.session_state["pending_prompt"] = pending["prompt"]
+            st.session_state["pending_uploads"] = pending["uploads"]
+            st.session_state["pending_medsam2_submission"] = None
+            st.session_state["medsam2_image_confirmed"] = True
+            st.rerun()
+    with cancel_column:
+        if st.button("Cancel", use_container_width=True):
+            st.session_state["pending_medsam2_submission"] = None
+            st.rerun()
+
+
 for turn_index, turn in enumerate(displayed_turns):
     attachments = attachments_for_turn(turn)
     with st.chat_message("user"):
@@ -1328,26 +1486,242 @@ with st.bottom:
     with st.container(key="composer-shell"):
         prompt = None
         uploaded_files = []
+        request_medsam2_confirmation = False
+        biomedparse_datasets = {}
+        biomedparse_error_message = None
         if chat_enabled:
-            submitted_message = st.chat_input(
-                "Ask a question or attach a file...",
-                accept_file="multiple",
-                file_type=SUPPORTED_FILE_TYPES,
-                max_upload_size=MAX_UPLOAD_SIZE_MB,
+            medsiglip_health = load_worker_health(
+                medsiglip_client.DEFAULT_SERVICE_URL
             )
+            medsam2_health = load_worker_health(
+                medsam2_client.DEFAULT_SERVICE_URL
+            )
+            path_foundation_health = load_worker_health(
+                path_foundation_client.DEFAULT_SERVICE_URL
+            )
+            medsiglip_available = worker_is_ready(medsiglip_health)
+            medsam2_available = worker_is_ready(medsam2_health, require_2d=True)
+            path_foundation_available = worker_is_ready(path_foundation_health)
+
+            try:
+                biomedparse_datasets = load_biomedparse_capabilities()
+            except biomedparse_client.BiomedParseError as error:
+                logging.info("Image-region worker is unavailable: %s", error)
+                biomedparse_error_message = str(error)
+            biomedparse_available = bool(biomedparse_datasets)
+
+            if not biomedparse_available:
+                st.session_state["biomedparse_enabled"] = False
+            if not medsiglip_available:
+                st.session_state["medsiglip_enabled"] = False
+            if not medsam2_available:
+                st.session_state["medsam2_enabled"] = False
+            if not path_foundation_available:
+                st.session_state["path_foundation_enabled"] = False
+
+            with st.container(key="composer-input-row"):
+                with st.popover(
+                    "＋",
+                    help="Attach files or choose image actions",
+                    key="capability-menu",
+                ):
+                    st.markdown("#### Files & image actions")
+                    st.caption(
+                        "Attach files and choose actions for this message. "
+                        "Unavailable actions are hidden."
+                    )
+                    uploaded_files = st.file_uploader(
+                        "Attach images or documents",
+                        type=SUPPORTED_FILE_TYPES,
+                        accept_multiple_files=True,
+                        max_upload_size=MAX_UPLOAD_SIZE_MB,
+                        key=st.session_state["composer_upload_widget_key"],
+                    ) or []
+
+                    st.checkbox(
+                        "Analyze image regions",
+                        key="biomedparse_enabled",
+                        disabled=not biomedparse_available,
+                        help=(
+                            "Temporarily unavailable because its local worker is "
+                            "not responding."
+                            if not biomedparse_available
+                            else "Find supported regions in one 2D image."
+                        ),
+                    )
+                    if not biomedparse_available:
+                        st.caption(
+                            biomedparse_error_message
+                            or "Image-region analysis is temporarily unavailable."
+                        )
+
+                    if st.session_state.get("biomedparse_enabled", False):
+                        if biomedparse_datasets:
+                            selected_dataset = st.selectbox(
+                                "Image type",
+                                options=sorted(biomedparse_datasets),
+                                format_func=lambda value: value.replace("-", " · "),
+                                key="biomedparse_dataset",
+                            )
+                            supported_targets = biomedparse_datasets[selected_dataset]
+                            st.caption(
+                                "Available targets: " + ", ".join(supported_targets)
+                            )
+                            st.text_area(
+                                "Regions to analyze (one per line)",
+                                value="\n".join(supported_targets),
+                                height=90,
+                                key=f"biomedparse_targets_{selected_dataset}",
+                                help=(
+                                    "Only targets supported for the selected image "
+                                    "type are processed."
+                                ),
+                            )
+                        st.checkbox(
+                            "I confirm the attached image is de-identified and "
+                            "matches the selected image type.",
+                            key="biomedparse_image_confirmed",
+                        )
+                    else:
+                        st.session_state["biomedparse_image_confirmed"] = False
+
+                    if medsiglip_available:
+                        st.checkbox(
+                            "Compare with descriptions",
+                            key="medsiglip_enabled",
+                        )
+                    if (
+                        medsiglip_available
+                        and st.session_state.get("medsiglip_enabled", False)
+                    ):
+                        st.text_area(
+                            "Descriptions to compare (one per line)",
+                            value="normal\nabnormal",
+                            height=90,
+                            key="medsiglip_candidates",
+                        )
+                        st.caption(
+                            "Scores are raw similarities, not probabilities or "
+                            "clinical conclusions."
+                        )
+                        st.checkbox(
+                            "I confirm the attached image is de-identified and "
+                            "the descriptions are reviewed.",
+                            key="medsiglip_image_confirmed",
+                        )
+                    else:
+                        st.session_state["medsiglip_image_confirmed"] = False
+
+                    if medsam2_available:
+                        st.checkbox(
+                            "Create a 2D mask",
+                            key="medsam2_enabled",
+                        )
+                    if (
+                        medsam2_available
+                        and st.session_state.get("medsam2_enabled", False)
+                    ):
+                        st.caption(
+                            "No area selection is needed; the full image is analyzed. "
+                            "3D and video are not available."
+                        )
+                    elif not medsam2_available:
+                        st.session_state["medsam2_image_confirmed"] = False
+
+                    if path_foundation_available:
+                        st.checkbox(
+                            "Extract tissue features",
+                            key="path_foundation_enabled",
+                        )
+                    if (
+                        path_foundation_available
+                        and st.session_state.get("path_foundation_enabled", False)
+                    ):
+                        st.caption(
+                            "For one exact 224 × 224 H&E patch. Feature extraction "
+                            "only; no classifier or diagnosis."
+                        )
+                        st.checkbox(
+                            "I confirm the attached image is an exact 224 × 224 "
+                            "de-identified H&E patch.",
+                            key="path_foundation_image_confirmed",
+                        )
+                    else:
+                        st.session_state["path_foundation_image_confirmed"] = False
+
+                submitted_message = st.chat_input(
+                    "Ask a question or attach a file..."
+                )
             if isinstance(submitted_message, str):
                 prompt = submitted_message.strip()
             elif submitted_message is not None:
                 prompt = submitted_message.text.strip()
-                uploaded_files = submitted_message.files
 
             if uploaded_files and not prompt:
-                names = ", ".join(uploaded_file.name for uploaded_file in uploaded_files)
-                prompt = f"Please review the attached file(s): {names}"
+                if st.button(
+                    "Review attached files",
+                    key="send_attachments_only",
+                    type="secondary",
+                ):
+                    names = ", ".join(
+                        uploaded_file.name for uploaded_file in uploaded_files
+                    )
+                    prompt = f"Please review the attached file(s): {names}"
+
+            if (
+                prompt
+                and st.session_state.get("medsam2_enabled", False)
+                and any(
+                    Path(uploaded_file.name).suffix.lower() in IMAGE_EXTENSIONS
+                    for uploaded_file in uploaded_files
+                )
+            ):
+                st.session_state["pending_medsam2_submission"] = {
+                    "prompt": prompt,
+                    "uploads": [
+                        {
+                            "name": uploaded_file.name,
+                            "media_type": uploaded_file.type,
+                            "data": uploaded_file.getvalue(),
+                        }
+                        for uploaded_file in uploaded_files
+                    ],
+                }
+                st.session_state["medsam2_submit_confirmed"] = False
+                prompt = None
+                uploaded_files = []
+                request_medsam2_confirmation = True
 
             if not prompt and st.session_state.pending_prompt:
                 prompt = st.session_state.pending_prompt
                 st.session_state.pending_prompt = None
+                uploaded_files = st.session_state.pending_uploads
+                st.session_state.pending_uploads = []
+
+            active_capabilities = [
+                (key, label)
+                for key, label in IMAGE_CAPABILITIES
+                if st.session_state.get(key, False)
+            ]
+            if active_capabilities:
+                with st.container(key="capability-chips"):
+                    chip_columns = st.columns(
+                        len(active_capabilities),
+                        gap="small",
+                    )
+                    for column, (key, label) in zip(
+                        chip_columns,
+                        active_capabilities,
+                    ):
+                        with column:
+                            st.button(
+                                f"{label}  ×",
+                                key=f"remove_capability_{key}",
+                                help=f"Remove {label}",
+                                type="tertiary",
+                                on_click=clear_capability,
+                                args=(key,),
+                            )
         else:
             st.caption("History view · start a new chat to send a message.")
 
@@ -1356,6 +1730,9 @@ with st.bottom:
             'Google MedGemma 2 E4B</strong><span>LiteRT-LM &nbsp;·&nbsp; GPU &nbsp;·&nbsp; Local</span></div>',
             unsafe_allow_html=True,
         )
+
+if request_medsam2_confirmation or st.session_state.pending_medsam2_submission:
+    confirm_medsam2_submission()
 
 
 # ============================================================
@@ -1366,6 +1743,11 @@ if prompt:
     conversation = st.session_state.conversation
     temp_paths = []
     localization = None
+    medsiglip_result = None
+    medsam2_result = None
+    medsam2_mask_png = None
+    path_foundation_result = None
+    path_foundation_embedding_json = None
     if (
         st.session_state.get("biomedparse_enabled", False)
         and st.session_state.get("biomedparse_image_confirmed", False)
@@ -1378,12 +1760,18 @@ if prompt:
         attachments = []
         total_attachment_bytes = 0
         for uploaded_file in uploaded_files:
-            name = uploaded_file.name
+            if isinstance(uploaded_file, dict):
+                name = uploaded_file["name"]
+                media_type = uploaded_file["media_type"]
+                data = uploaded_file["data"]
+            else:
+                name = uploaded_file.name
+                media_type = uploaded_file.type
+                data = uploaded_file.getvalue()
             extension = Path(name).suffix.lower()
             if extension not in (IMAGE_EXTENSIONS | SUPPORTED_DOCUMENT_EXTENSIONS):
                 raise ValueError(f"Unsupported attachment type: {name}")
 
-            data = uploaded_file.getvalue()
             if len(data) > MAX_UPLOAD_SIZE_MB * 1024 * 1024:
                 raise ValueError(
                     f"{name} exceeds the {MAX_UPLOAD_SIZE_MB} MB per-file limit."
@@ -1393,7 +1781,7 @@ if prompt:
                 {
                     "name": name,
                     "media_type": (
-                        uploaded_file.type
+                        media_type
                         or mimetypes.guess_type(name)[0]
                         or "application/octet-stream"
                     ),
@@ -1415,22 +1803,22 @@ if prompt:
         ):
             if not biomedparse_datasets:
                 raise biomedparse_client.BiomedParseError(
-                    "The BiomedParse worker did not report supported 2D datasets. "
+                    "The image-region worker did not report supported image types. "
                     "Start or restart the updated WSL2 worker."
                 )
             if not st.session_state.get("biomedparse_image_confirmed", False):
                 raise ValueError(
                     "Confirm that the de-identified image matches the selected "
-                    "BiomedParse modality before running experimental analysis."
+                    "image type before running experimental analysis."
                 )
             if len(image_attachments) != 1:
                 raise ValueError(
-                    "BiomedParse 2D analysis supports one image per message."
+                    "Image-region analysis supports one image per message."
                 )
             selected_dataset = st.session_state.get("biomedparse_dataset")
             if selected_dataset not in biomedparse_datasets:
                 raise biomedparse_client.BiomedParseError(
-                    "Select a supported BiomedParse dataset before sending the image."
+                    "Select a supported image type before sending the image."
                 )
             region_prompts = [
                 line.strip()
@@ -1445,6 +1833,88 @@ if prompt:
                     selected_dataset,
                     region_prompts,
                 )
+
+        if (
+            st.session_state.get("medsiglip_enabled", False)
+            and image_attachments
+        ):
+            if not st.session_state.get("medsiglip_image_confirmed", False):
+                raise ValueError(
+                    "Confirm that the de-identified image and reviewed text "
+                    "descriptions are appropriate before image comparison."
+                )
+            if len(image_attachments) != 1:
+                raise ValueError(
+                    "Image comparison supports one image per message."
+                )
+            candidates = [
+                line.strip()
+                for line in st.session_state.get(
+                    "medsiglip_candidates",
+                    "",
+                ).splitlines()
+                if line.strip()
+            ]
+            with st.spinner("Comparing the image with the selected descriptions..."):
+                medsiglip_result = medsiglip_client.compare_image_text(
+                    image_attachments[0]["data"],
+                    candidates,
+                )
+            st.session_state["medsiglip_image_confirmed"] = False
+
+        if st.session_state.get("medsam2_enabled", False):
+            if not image_attachments:
+                raise ValueError(
+                    "Attach exactly one image to create a 2D candidate mask."
+                )
+            if not st.session_state.get("medsam2_image_confirmed", False):
+                raise ValueError(
+                    "Confirm that the de-identified image is appropriate before "
+                    "creating a candidate mask."
+                )
+            st.session_state["medsam2_image_confirmed"] = False
+            if len(image_attachments) != 1:
+                raise ValueError(
+                    "Candidate-mask creation supports one image per message."
+                )
+            box = medsam2_client.full_image_box(image_attachments[0]["data"])
+            with st.spinner("Creating a 2D candidate mask..."):
+                medsam2_result = medsam2_client.segment_2d(
+                    image_attachments[0]["data"],
+                    box,
+                )
+                medsam2_mask_png = medsam2_client.fetch_mask_artifact(
+                    medsam2_result["result"]["mask_artifact_id"],
+                )
+
+        if st.session_state.get("path_foundation_enabled", False):
+            path_foundation_confirmed = st.session_state.get(
+                "path_foundation_image_confirmed",
+                False,
+            )
+            st.session_state["path_foundation_image_confirmed"] = False
+            if not image_attachments:
+                raise ValueError(
+                    "Attach exactly one 224 x 224 de-identified H&E patch "
+                    "to extract tissue features."
+                )
+            if not path_foundation_confirmed:
+                raise ValueError(
+                    "Confirm that the attached patch is exact 224 x 224, "
+                    "de-identified, and H&E pathology content."
+                )
+            if len(image_attachments) != 1:
+                raise ValueError(
+                    "Tissue feature extraction supports one pathology patch per message."
+                )
+            with st.spinner("Extracting tissue features..."):
+                path_foundation_result = path_foundation_client.embed_patch(
+                    image_attachments[0]["data"],
+                )
+            artifact_id = path_foundation_result["result"]["embedding_artifact_id"]
+            path_foundation_embedding_json = (
+                path_foundation_client.fetch_embedding_artifact(artifact_id)
+            )
 
         document_context = []
         image_contents = []
@@ -1509,14 +1979,14 @@ if prompt:
             ]
             dataset = localization.get("dataset", "unspecified")
             model_prompt += (
-                f"\n\nBiomedParse v1 dataset: {dataset}. Its documented "
+                f"\n\nSelected image type: {dataset}. The documented "
                 "mask-statistics check uses an adjusted p-value threshold of "
                 "0.05; this statistic is not a segmentation confidence score."
             )
             if processed_targets:
                 model_prompt += (
-                    "\nExperimental image-processing context: BiomedParse v1 "
-                    "attempted text-prompted mask generation for these regions: "
+                    "\nExperimental image-processing context: text-prompted mask "
+                    "generation was attempted for these regions: "
                     f"{', '.join(processed_targets)}. This is not a disease "
                     "detector, validated localization, diagnostic finding, or "
                     "confidence score. Do not treat masks as evidence or infer a "
@@ -1525,7 +1995,7 @@ if prompt:
                 )
             else:
                 model_prompt += (
-                    "\nBiomedParse v1 generated no segmentation masks because "
+                    "\nImage-region analysis generated no segmentation masks because "
                     "all prompts were outside the selected dataset's supported "
                     "target set. Do not infer localization from the overlay."
                 )
@@ -1540,6 +2010,64 @@ if prompt:
                     "\nThese prompts failed the model's mask-statistics check "
                     "and their masks were hidden: "
                     f"{', '.join(rejected_targets)}."
+                )
+        if medsiglip_result is not None:
+            ranked = ", ".join(
+                f"{candidate['rank']}. {candidate['text']} "
+                f"(raw score {candidate['score']:.6g})"
+                for candidate in medsiglip_result["candidates"]
+            )
+            model_prompt += (
+                "\n\nExperimental image/text comparison context:"
+                f"\nRaw ordered scores: {ranked}."
+                "\nThese are raw similarity scores, not probabilities or diagnoses."
+                "\nDo not turn the top-ranked candidate into a finding or diagnosis."
+            )
+            with st.expander("Description comparison scores", expanded=True):
+                for candidate in medsiglip_result["candidates"]:
+                    st.write(
+                        f"{candidate['rank']}. {candidate['text']}: "
+                        f"{candidate['score']:.6g}"
+                    )
+                st.caption(
+                    "Experimental raw similarity scores. They are not calibrated "
+                    "probabilities or clinical decisions."
+                )
+        if medsam2_result is not None:
+            result = medsam2_result["result"]
+            with st.expander("Candidate mask", expanded=True):
+                st.image(
+                    medsam2_mask_png,
+                    caption="Unverified candidate mask. Research and education testing only.",
+                )
+                st.download_button(
+                    "Download candidate mask (PNG)",
+                    data=medsam2_mask_png,
+                    file_name=f"candidate-mask-{result['mask_artifact_id']}.png",
+                    mime="image/png",
+                    key=f"medsam2-mask-download-{result['mask_artifact_id']}",
+                )
+                st.caption(
+                    "The full image was used as the prompt area. This candidate "
+                    "mask is separate from MedGemma's answer and is not validated "
+                    "clinical evidence."
+                )
+        if path_foundation_result is not None:
+            result = path_foundation_result["result"]
+            with st.expander("Tissue feature extraction", expanded=True):
+                st.write(f"Dimensions: {result['dimensions']}")
+                st.write(f"Dtype: {result['dtype']}")
+                st.write(f"Artifact ID: {result['embedding_artifact_id']}")
+                st.download_button(
+                    "Download embedding JSON",
+                    data=path_foundation_embedding_json,
+                    file_name=f"tissue-features-{result['embedding_artifact_id']}.json",
+                    mime="application/json",
+                    key=f"path-foundation-download-{result['embedding_artifact_id']}",
+                )
+                st.caption(
+                    "This embedding is separate from MedGemma's answer and has "
+                    "no direct clinical interpretation."
                 )
         user_content = (
             litert_lm.Contents.of(model_prompt, *image_contents)
@@ -1600,6 +2128,7 @@ if prompt:
                 "Periksa akun Windows dan izin tulis folder data lokal."
             )
         else:
+            st.session_state["clear_composer_uploads"] = True
             st.rerun()
 
     except DocumentReadError as error:
@@ -1607,8 +2136,22 @@ if prompt:
         logging.warning("Unable to read attached document: %s", error)
 
     except biomedparse_client.BiomedParseError as error:
-        st.error(str(error))
+        st.error(str(error).replace("BiomedParse", "image-region worker"))
         logging.warning("BiomedParse could not segment the uploaded image: %s", error)
+
+    except medsiglip_client.MedSigLIPError as error:
+        st.error(str(error).replace("MedSigLIP", "image-comparison worker"))
+        logging.warning("MedSigLIP could not compare the uploaded image: %s", error)
+
+    except medsam2_client.MedSAM2Error as error:
+        st.error(str(error).replace("MedSAM2", "candidate-mask worker"))
+        logging.warning("MedSAM2 could not segment the uploaded image: %s", error)
+
+    except path_foundation_client.PathFoundationError as error:
+        error_message = str(error).replace("Path Foundation", "tissue-feature worker")
+        error_message = error_message.replace("PathFoundation", "tissue-feature worker")
+        st.error(error_message)
+        logging.warning("Path Foundation could not embed the pathology patch: %s", error)
 
     except ValueError as error:
         st.error(str(error))
@@ -1619,6 +2162,8 @@ if prompt:
             "Unable to process this message. Check the attachments, local model, "
             "and GPU, then try again."
         )
+        with st.expander("Technical details"):
+            st.code(f"{type(error).__name__}: {error}")
         logging.exception("Inference failed")
 
     finally:
