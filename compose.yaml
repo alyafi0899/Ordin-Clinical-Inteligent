@@ -16,6 +16,7 @@ services:
       HF_TOKEN: ${HF_TOKEN:-}
       HUGGING_FACE_HUB_TOKEN: ${HF_TOKEN:-}
     volumes:
+      - ./biomedparse_worker.py:/app/biomedparse_worker.py:ro
       - biomedparse-pretrained:/opt/BiomedParse/pretrained
       - biomedparse-huggingface:/data/huggingface
     restart: unless-stopped
