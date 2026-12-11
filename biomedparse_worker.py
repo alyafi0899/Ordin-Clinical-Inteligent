@@ -1,4 +1,4 @@
-import base64
+﻿import base64
 import binascii
 import colorsys
 import io
@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 
-HOST = "127.0.0.1"
+HOST = "0.0.0.0"
 PORT = int(os.environ.get("ORDIN_BIOMEDPARSE_PORT", "8765"))
 MAX_REQUEST_BYTES = 28 * 1024 * 1024
 MAX_IMAGE_PIXELS = 16_000_000
@@ -570,3 +570,5 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+

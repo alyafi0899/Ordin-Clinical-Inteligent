@@ -20,9 +20,10 @@ care. Nothing in this plan makes Ordin a medical device.
 - `app.py` is the Windows Streamlit UI and directly initializes the
   MedGemma LiteRT-LM engine.
 - `biomedparse_client.py` calls a separate loopback HTTP service.
-- `biomedparse_worker.py` runs the existing BiomedParse v1 inference worker
-  under WSL2/CPU.
-- `BIOMEDPARSE_SETUP.md` documents that integration's current 2D image limits.
+- `biomedparse_worker.py` runs the existing BiomedParse v1 inference worker in
+  Docker with CPU inference.
+- `BIOMEDPARSE_SETUP.md` documents Docker setup and the integration's current
+  2D image limits.
 - `MEDGEMMA_OFFLINE_SETUP.md` documents the current MedGemma runtime and
   offline setup.
 - `tests/` contains the existing focused Python tests.

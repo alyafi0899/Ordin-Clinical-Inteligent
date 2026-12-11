@@ -14,7 +14,8 @@ For each model:
 2. Pin the source commit and runtime dependencies after testing.
 3. Keep weights and caches outside Git and outside chat-history storage.
 4. Start workers only after explicit provisioning; do not download on startup.
-5. Bind HTTP only to `127.0.0.1`; disable proxy use for loopback calls.
+5. Bind HTTP only to `127.0.0.1`, or bind inside a container while publishing
+   the host port only on `127.0.0.1`; disable proxy use for loopback calls.
 6. Expose `/health` and `/v1/capabilities`.
 7. Validate MIME/content, payload length, dimensions/sequence length, task,
    parameters, and response size.

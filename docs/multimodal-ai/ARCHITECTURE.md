@@ -4,7 +4,7 @@
 
 Today, Ordin is a Windows Streamlit application. `app.py` initializes the
 MedGemma LiteRT-LM engine. Its optional BiomedParse path sends one supported
-2D image to a WSL2/CPU worker at a loopback HTTP endpoint and then presents the
+2D image to a Docker/CPU worker at a loopback HTTP endpoint and then presents the
 result with the chat context. The current BiomedParse client is a
 model-specific adapter; it is not a general model router.
 
@@ -23,14 +23,15 @@ Browser
 Streamlit / Ordin (Windows)
   |-- MedGemma via existing LiteRT-LM integration
   |-- deterministic local tool router
-  |      |-- existing BiomedParse adapter -> WSL2 CPU worker
+  |      |-- existing BiomedParse adapter -> Docker CPU worker
   |      |-- MedSigLIP worker
   |      |-- MedSAM2 worker
   |      |-- HeAR worker
   |      `-- ECG-FM worker
   `-- bounded local artifact store
 
-Workers bind to loopback only; each worker owns its model-specific runtime.
+Worker ports are exposed only on host loopback; a container listener may bind
+to its container interfaces. Each worker owns its model-specific runtime.
 ```
 
 The router can initially be a small Python module in the Streamlit process that

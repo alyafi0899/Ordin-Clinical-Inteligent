@@ -45,7 +45,8 @@ without a cloud model API.
 - Persistent conversation history encrypted with Windows DPAPI for the current
   Windows user, including uploaded attachments.
 - GPU inference through LiteRT-LM.
-- Optional experimental BiomedParse v1 CPU 2D analysis across the worker's
+- Optional experimental BiomedParse v1 CPU 2D analysis (Docker) across the
+  worker's
   supported CT, MRI, X-ray, pathology, ultrasound, endoscopy, dermoscopy,
   fundus, and OCT datasets. Outputs are experimental and not diagnoses.
 - A staged implementation blueprint for adding local MedSigLIP, MedSAM2, HeAR,
@@ -66,7 +67,7 @@ Streamlit Interface (app.py) ------ LiteRT-LM ------> MedGemma .litertlm
           |                                             |
           | optional loopback request                   v
           v                                          Local GPU
-BiomedParse v1 2D worker (WSL2 CPU)
+BiomedParse v1 2D worker (Docker CPU)
           |
           v
 Dataset-aware masks and detection statistics
@@ -417,7 +418,7 @@ restore its internal conversation state. **New chat** starts a fresh model
 context. You can delete one saved
 conversation or all saved history from the sidebar.
 
-The optional BiomedParse v1 integration runs as a separate CPU service in WSL2.
+The optional BiomedParse v1 integration runs as a separate CPU service in Docker.
 It exposes the 2D dataset/target sets available in the upstream worker and
 applies the model's mask-statistics rejection check. It accepts one PNG, JPEG,
 or WebP image at a time; it does not yet process native DICOM/NIfTI volumes or

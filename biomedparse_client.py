@@ -50,7 +50,7 @@ def get_capabilities(service_url=DEFAULT_SERVICE_URL, timeout=5):
         ) from error
     except (urllib.error.URLError, TimeoutError) as error:
         raise BiomedParseError(
-            "The local BiomedParse service is unavailable. Start the WSL2 service "
+            "The local BiomedParse service is unavailable. Start the Docker service "
             "and try again."
         ) from error
 
@@ -189,7 +189,7 @@ def segment_image_regions(
         raise BiomedParseError(f"BiomedParse rejected the image: {message}") from error
     except (urllib.error.URLError, TimeoutError) as error:
         raise BiomedParseError(
-            "The local BiomedParse service is unavailable. Start the WSL2 service "
+            "The local BiomedParse service is unavailable. Start the Docker service "
             "and try again."
         ) from error
 

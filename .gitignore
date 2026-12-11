@@ -3,4 +3,7 @@
 __pycache__/
 *.py[cod]
 *.litertlm
+.env
+.env.*
+!.env.example
 data/conversations/*.sqlite3*

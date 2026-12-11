@@ -1,124 +1,133 @@
-# Optional BiomedParse v1 2D analysis
+# Optional BiomedParse Docker Setup
 
-This experimental integration exposes BiomedParse v1's configured 2D datasets
-across CT, MRI, X-ray, pathology, ultrasound, endoscopy, dermoscopy, fundus, and
-OCT. The available dataset and target lists come from the upstream checkout and
-are shown in the app. Only targets with the model's target-distribution
-statistics are offered.
+This guide runs Ordin's optional BiomedParse v1 worker in Docker Desktop on
+Windows. The Windows Streamlit application calls the worker over a local HTTP
+endpoint; the worker uses CPU inference so it does not compete with MedGemma
+for GPU memory.
 
-The worker uses BiomedParse's documented mask-statistics check and rejects
-candidate masks with adjusted p-values below 0.05. This is a detection filter,
-not a confidence score, and passing it does not validate a localization.
-Unsupported prompts are withheld rather than mapped to the nearest mask.
-BiomedParse does not provide a validated diagnosis; do not treat any output as
-clinical evidence.
+This is an experimental 2D image integration, not a medical device or
+diagnostic tool. Do not use its output for diagnosis, triage, treatment, or
+patient management. Use de-identified images and independently verify every
+output.
 
-The model worker runs in WSL2 on CPU so it does not compete with MedGemma for
-GPU memory. CPU inference can be slow. This integration accepts 2D PNG, JPEG,
-or WebP images and handles one image per request. It does not yet read native
-DICOM/NIfTI volumes or run 3D inference. Empty, rejected, and identical
-repeated masks are not shown as localizations. A unique-looking candidate may
-still be wrong, and an unrelated image may pass the experimental UI screening.
+## What is included
 
-## 1. Install BiomedParse in WSL2
+- `compose.yaml` and `docker/Dockerfile` build the worker without depending on
+  files outside this repository.
+- The upstream BiomedParse source is checked out at the revision pinned in the
+  Dockerfile.
+- Model weights and the Hugging Face cache live in persistent Docker volumes;
+  neither is stored in this repository or committed to Git.
+- The HTTP port is published only on `127.0.0.1`.
+- The worker accepts one PNG, JPEG, or WebP image per request. Native DICOM,
+  NIfTI, 3D, and video inference are not supported by this integration.
 
-Use the official BiomedParse v1 source and environment. The upstream
-`environment.yml` pins Python 3.9 and the model dependencies. Install Miniforge
-in WSL2 if Conda is not already available:
+BiomedParse may download its checkpoint and target-distribution data on its
+first start. This requires network access and enough local disk space. Read the
+upstream source, checkpoint terms, and access conditions before use:
+[BiomedParse](https://github.com/microsoft/BiomedParse) and its
+[Hugging Face model](https://huggingface.co/microsoft/BiomedParse).
 
-```bash
-cd "$HOME"
-curl -L -o Miniforge3.sh \
-  https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-Linux-x86_64.sh
-bash Miniforge3.sh -b -p "$HOME/miniforge3"
-source "$HOME/miniforge3/etc/profile.d/conda.sh"
+## Requirements
+
+- Windows 10/11 with Docker Desktop using Linux containers.
+- Docker Compose v2 (`docker compose`).
+- Ordin's Python environment and a configured MedGemma LiteRT-LM model.
+- Internet access for the initial image build and model/cache downloads.
+
+CPU inference can be slow. The Compose service defaults to eight CPU threads;
+adjust `BIOMEDPARSE_CPU_THREADS` in `compose.yaml` to suit the host.
+
+## Build and start the worker
+
+Open PowerShell in the cloned Ordin repository:
+
+```powershell
+docker compose build biomedparse
+docker compose up -d biomedparse
+docker compose logs -f biomedparse
 ```
 
-Clone the upstream repository and create its environment:
+The first build installs the pinned Python dependencies and can take a while.
+The first container start downloads model assets if they are not already
+cached. Keep the log command open until the worker reports that it is listening
+and its health check becomes healthy.
 
-```bash
-git clone --branch main https://github.com/microsoft/BiomedParse.git "$HOME/BiomedParse"
-cd "$HOME/BiomedParse"
-sed -e '/      - deepspeed==0.10.3/d' \
-    -e '/      - mpi4py==3.1.5/d' \
-    environment.yml > /tmp/biomedparse-cpu.yml
-conda env create -f /tmp/biomedparse-cpu.yml
-conda activate biomedparse
-python -m pip install mpi4py-mpich==3.1.5
+If Hugging Face requires authenticated access, set the token only in the
+current PowerShell session before starting the service:
+
+```powershell
+$env:HF_TOKEN = Read-Host "Hugging Face token"
+docker compose up -d biomedparse
+Remove-Item Env:HF_TOKEN
 ```
 
-The upstream environment includes DeepSpeed for training; its setup expects a
-local CUDA toolkit. This CPU inference worker does not use DeepSpeed, so the
-temporary environment file omits it. The upstream `mpi4py` pin is installed
-from the `mpi4py-mpich` wheel, which bundles MPICH and avoids a source build.
+Do not put a token in `compose.yaml`, source code, a committed `.env` file, or
+terminal recordings. If the checkpoint is accessible without authentication,
+omit this step.
 
-Review the model and dataset terms before downloading or using the checkpoint.
-The worker downloads the upstream `microsoft/BiomedParse` checkpoint on first
-startup into `$HOME/BiomedParse/pretrained/biomedparse_v1.pt`.
-It also fetches the upstream target-distribution data used by the documented
-mask-detection check.
-If Hugging Face requires access approval, request it on the model page and log
-in from WSL with `huggingface-cli login`. Never put an access token in source,
-PowerShell history, or chat messages.
-
-## 2. Start the local CPU worker
-
-In a WSL2 terminal:
-
-```bash
-source "$HOME/miniforge3/etc/profile.d/conda.sh"
-conda activate biomedparse
-export BIOMEDPARSE_HOME="$HOME/BiomedParse"
-export CUDA_VISIBLE_DEVICES=""
-python "/mnt/d/Code/Ordin Clinical Inteligent/biomedparse_worker.py"
-```
-
-If the model checkpoint requires Hugging Face access, authenticate in this
-environment first with `huggingface-cli login`. Enter credentials only into
-the CLI prompt.
-
-The worker binds only to `127.0.0.1:8765`. Keep this terminal open while using
-the feature. Check readiness from PowerShell:
+Check the worker:
 
 ```powershell
 Invoke-RestMethod "http://127.0.0.1:8765/health"
+Invoke-RestMethod "http://127.0.0.1:8765/v1/capabilities"
 ```
 
-Expected response:
+The health endpoint reports `status: ready` after the model has loaded. The
+capabilities endpoint returns the datasets and targets supported by the
+installed checkpoint and its detection statistics.
 
-```text
-status version         dataset_count
------- -------         -------------
-ready  BiomedParse v1  <count>
-```
+## Run Ordin
 
-The worker also exposes the selected checkpoint's dataset and target names at
-`http://127.0.0.1:8765/v1/capabilities`.
-The count depends on which targets have compatible upstream detection
-statistics in the installed checkout.
-
-The worker processes image bytes in memory and does not save uploaded images.
-In Ordin, select the dataset matching the 2D image and choose one or more
-targets from its displayed list. Unsupported prompts are reported without
-generating masks. The interface applies the upstream mask-statistics rejection
-filter and suppresses empty or identical repeated masks; this does not
-establish that a remaining candidate is correct.
-
-## 3. Start Ordin
-
-In a second PowerShell terminal:
+In another PowerShell terminal:
 
 ```powershell
-Set-Location "D:\Code\Ordin Clinical Inteligent"
 $env:ORDIN_MODEL_PATH = "D:\Models\MedGemma\medgemma-2-e4b-it.litertlm"
 $env:ORDIN_BIOMEDPARSE_URL = "http://127.0.0.1:8765"
 .\.venv-clean\Scripts\python.exe -m streamlit run app.py
 ```
 
-In Ordin, enable **Use BiomedParse 2D analysis**, select the dataset matching
-the image, confirm it is de-identified, and attach exactly one PNG, JPEG, or
-WebP image. If the local worker is unavailable or rejects the request, the
-message is not sent to MedGemma. Nonempty, nonduplicate outputs that pass the
-mask-statistics filter appear as unverified candidate previews. Unsupported,
-rejected, duplicate, and empty outputs are described without showing them as
-localizations.
+In the app, enable **Use BiomedParse 2D analysis**, choose a matching dataset,
+confirm the image is de-identified, and attach exactly one supported image.
+Unsupported prompts, rejected masks, and unavailable worker errors are surfaced
+without silently falling back to MedGemma. Remaining masks are still
+unverified candidates, not clinical evidence.
+
+## Stop, update, and remove
+
+Stop the service while keeping its cached model data:
+
+```powershell
+docker compose down
+```
+
+Rebuild after changing the worker or Docker configuration:
+
+```powershell
+docker compose up -d --build biomedparse
+```
+
+To delete the model checkpoint and Hugging Face cache as well as stop the
+service, remove its named volumes explicitly:
+
+```powershell
+docker compose down --volumes
+```
+
+This removes this Compose project's model and Hugging Face cache volumes.
+
+## Troubleshooting
+
+- **Docker cannot build:** Check Docker Desktop is running with Linux
+  containers enabled and that the host can access GitHub and Python package
+  indexes.
+- **Hugging Face returns 401/403:** Review the model's access terms, request
+  access if required, and retry with `HF_TOKEN` set for the Compose command.
+- **Worker is unhealthy or still starting:** Run
+  `docker compose logs --tail 200 biomedparse`; initial model setup may take
+  several minutes and require additional disk space.
+- **Ordin cannot connect:** Confirm the container is healthy and the URL is
+  `http://127.0.0.1:8765`. The service is intentionally not exposed to the LAN.
+- **Need a different upstream revision:** Update `BIOMEDPARSE_REVISION` in
+  `docker/Dockerfile` to a reviewed commit, then rebuild. Keep the dependency
+  and model compatibility under test when changing revisions.

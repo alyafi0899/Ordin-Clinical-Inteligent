@@ -1,0 +1,36 @@
+services:
+  biomedparse:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    ports:
+      - "127.0.0.1:8765:8765"
+    environment:
+      BIOMEDPARSE_HOME: /opt/BiomedParse
+      BIOMEDPARSE_CPU_THREADS: "8"
+      BIOMEDPARSE_CHECKPOINT: hf_hub:microsoft/BiomedParse
+      ORDIN_BIOMEDPARSE_PORT: "8765"
+      CUDA_VISIBLE_DEVICES: ""
+      HF_HOME: /data/huggingface
+      HUGGINGFACE_HUB_CACHE: /data/huggingface/hub
+      HF_TOKEN: ${HF_TOKEN:-}
+      HUGGING_FACE_HUB_TOKEN: ${HF_TOKEN:-}
+    volumes:
+      - biomedparse-pretrained:/opt/BiomedParse/pretrained
+      - biomedparse-huggingface:/data/huggingface
+    restart: unless-stopped
+    init: true
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/health', timeout=4)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30m
+
+volumes:
+  biomedparse-pretrained:
+  biomedparse-huggingface:
