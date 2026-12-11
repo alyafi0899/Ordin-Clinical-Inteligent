@@ -11,13 +11,15 @@ ENV PYTHONUNBUFFERED=1 \
     HUGGINGFACE_HUB_CACHE=/data/huggingface/hub
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    git build-essential gcc g++ \
+    curl git build-essential gcc g++ \
     libglib2.0-0 libgl1 libgomp1 \
     libjpeg62-turbo-dev zlib1g-dev \
     && rm -rf /var/lib/apt/lists/*
 
-RUN git clone https://github.com/microsoft/BiomedParse.git /opt/BiomedParse \
-    && git -C /opt/BiomedParse checkout --detach "${BIOMEDPARSE_REVISION}"
+RUN mkdir -p /opt/BiomedParse \
+    && curl --fail --location --retry 5 --retry-all-errors \
+        "https://codeload.github.com/microsoft/BiomedParse/tar.gz/${BIOMEDPARSE_REVISION}" \
+        | tar -xz --strip-components=1 -C /opt/BiomedParse
 
 WORKDIR /opt/BiomedParse
 
