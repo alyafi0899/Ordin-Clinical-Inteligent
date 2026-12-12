@@ -1,5 +1,6 @@
-
 import base64
+import hashlib
+import io
 import json
 import mimetypes
 import os
@@ -13,7 +14,10 @@ from urllib.parse import urlsplit
 
 import streamlit as st
 import litert_lm
+import grounding
 import history_store
+import image_canvas
+import image_region
 import biomedparse_client
 import medsiglip_client
 import medsam2_client
@@ -23,6 +27,7 @@ from document_parser import (
     SUPPORTED_DOCUMENT_EXTENSIONS,
     extract_document_text,
 )
+from PIL import Image, ImageOps
 
 
 # ============================================================
@@ -40,9 +45,11 @@ SUPPORTED_FILE_TYPES = [
     "png", "jpg", "jpeg", "webp", "pdf", "docx", "txt", "md",
 ]
 IMAGE_CAPABILITIES = (
+    ("image_region_enabled", "Ask about selected area"),
+    ("grounded_enabled", "Point to findings"),
     ("biomedparse_enabled", "Analyze image regions"),
     ("medsiglip_enabled", "Compare with descriptions"),
-    ("medsam2_enabled", "Create a 2D mask"),
+    ("medsam2_enabled", "Outline selected area"),
     ("path_foundation_enabled", "Extract tissue features"),
 )
 LOGO_PATH = Path(__file__).resolve().parent / "assets" / "logo.png"
@@ -57,6 +64,16 @@ MODEL_PATH = Path(
         r"models\medgemma-2-e4b-it.litertlm",
     )
 )
+
+# The model's context window holds 4096 tokens by default. One full-resolution
+# image costs about 1,100 of them, so images share a smaller budget when a
+# message carries more than one.
+MAX_CONTEXT_TOKENS = int(os.environ.get("ORDIN_MAX_TOKENS", "0")) or None
+MAX_OUTPUT_TOKENS = 1280
+MULTI_IMAGE_TOKEN_BUDGET = 560
+HISTORY_TURNS = 3
+HISTORY_QUESTION_CHARS = 200
+HISTORY_ANSWER_CHARS = 500
 
 SYSTEM_PROMPT = """
 You are Ordin, a medical AI assistant.
@@ -147,6 +164,62 @@ def worker_is_ready(health, require_2d=False):
 
 def clear_capability(key):
     st.session_state[key] = False
+    if key == "image_region_enabled":
+        close_canvas()
+
+
+def clear_area_selection():
+    """Forget the marked area and mount a blank canvas."""
+    st.session_state.pop("image_region_selection_box", None)
+    st.session_state.pop("image_region_selection_overlay", None)
+    st.session_state["image_region_canvas_key"] = (
+        "image-region-canvas-" + uuid4().hex
+    )
+
+
+def open_canvas(upload):
+    """Keep the image in session so it survives the uploader being cleared."""
+    data = upload.getvalue()
+    fingerprint = hashlib.sha256(data).hexdigest()
+    current = st.session_state.get("canvas_session")
+    if current is None or current["fingerprint"] != fingerprint:
+        st.session_state["canvas_session"] = {
+            "name": upload.name,
+            "media_type": upload.type,
+            "data": data,
+            "fingerprint": fingerprint,
+        }
+        clear_area_selection()
+
+
+def close_canvas():
+    st.session_state["canvas_session"] = None
+    st.session_state["image_region_enabled"] = False
+    st.session_state["medsam2_enabled"] = False
+    clear_area_selection()
+
+
+def on_region_toggle():
+    if not st.session_state.get("image_region_enabled", False):
+        close_canvas()
+
+
+def reuse_area(region, overlay_png):
+    clear_area_selection()
+    st.session_state["image_region_selection_box"] = region
+    st.session_state["image_region_selection_overlay"] = overlay_png
+
+
+class CanvasUpload:
+    """Present the stored canvas image like a Streamlit uploaded file."""
+
+    def __init__(self, session):
+        self.name = session["name"]
+        self.type = session["media_type"]
+        self._data = session["data"]
+
+    def getvalue(self):
+        return self._data
 
 
 # ============================================================
@@ -167,7 +240,7 @@ st.markdown(
 
         .block-container {
             max-width: 1560px;
-            padding: 1.25rem clamp(1rem, 3vw, 3rem) 7rem;
+            padding: 1rem clamp(0.75rem, 2vw, 2rem) 4.5rem;
         }
 
         [data-testid="stSidebar"] {
@@ -176,18 +249,19 @@ st.markdown(
         }
 
         [data-testid="stSidebar"] > div:first-child {
-            padding-top: 1.4rem;
+            padding-top: 0.8rem;
+            padding-bottom: 0.5rem;
         }
 
         .brand-lockup {
-            margin-bottom: 14px;
+            margin-bottom: 8px;
         }
 
         .brand-image {
             display: block;
-            filter: drop-shadow(0 5px 16px rgba(155, 169, 255, 0.12));
+            filter: drop-shadow(0 4px 12px rgba(155, 169, 255, 0.12));
             height: auto;
-            max-width: 185px;
+            max-width: 110px;
             width: 100%;
         }
 
@@ -198,92 +272,94 @@ st.markdown(
             border-radius: 999px;
             color: #81dfbd;
             display: inline-flex;
-            font-size: 11px;
+            font-size: 10px;
             font-weight: 600;
-            gap: 7px;
-            padding: 7px 11px;
+            gap: 6px;
+            padding: 5px 9px;
             white-space: nowrap;
         }
 
         .status-dot {
             background: #66d8ad;
             border-radius: 50%;
-            box-shadow: 0 0 10px rgba(102, 216, 173, 0.65);
-            height: 6px;
-            width: 6px;
+            box-shadow: 0 0 8px rgba(102, 216, 173, 0.65);
+            height: 5px;
+            width: 5px;
         }
 
         .section-label {
             color: #8e95a5;
-            font-size: 11px;
-            letter-spacing: 1.5px;
+            font-size: 10px;
+            letter-spacing: 1.2px;
             font-weight: 700;
             text-transform: uppercase;
         }
 
         .eyebrow {
             color: #95a0b4;
-            font-size: 10px;
+            font-size: 9px;
             font-weight: 700;
-            letter-spacing: 1.8px;
-            margin-bottom: 9px;
+            letter-spacing: 1.5px;
+            margin-bottom: 6px;
             text-transform: uppercase;
         }
 
         h1, h2, h3 {
-            letter-spacing: -0.045em;
+            letter-spacing: -0.035em;
         }
 
         h1 {
             color: #f5f6fa;
-            font-size: clamp(2rem, 3.5vw, 2.8rem) !important;
+            font-size: clamp(1.5rem, 2.5vw, 2.1rem) !important;
             font-weight: 650 !important;
-            line-height: 1.08 !important;
-            margin-bottom: 0.35rem !important;
+            line-height: 1.12 !important;
+            margin-bottom: 0.25rem !important;
             margin-top: 0 !important;
         }
 
         [data-testid="stCaptionContainer"] {
             color: #9299a8;
+            font-size: 12px;
         }
 
         [data-testid="stChatMessage"] {
             background: transparent;
             border: 0;
             border-radius: 0;
-            margin: 0 auto 15px;
+            margin: 0 auto 10px;
             max-width: 100%;
-            padding: 0.45rem 0;
+            padding: 0.25rem 0;
             width: 100%;
         }
 
         [data-testid="stChatMessage"] [data-testid="stMarkdownContainer"] {
             color: #dce3eb;
-            font-size: 14px;
-            line-height: 1.7;
+            font-size: 13px;
+            line-height: 1.6;
         }
 
         [data-testid="stChatMessage"] [data-testid="stMarkdownContainer"] p {
-            margin-bottom: 0.8rem;
+            margin-bottom: 0.5rem;
         }
 
         [data-testid="stChatInput"] {
             background: rgba(24, 28, 38, 0.96);
             border: 1px solid rgba(255, 255, 255, 0.12);
-            border-radius: 19px;
-            box-shadow: 0 18px 55px rgba(0, 0, 0, 0.24);
+            border-radius: 15px;
+            box-shadow: 0 12px 35px rgba(0, 0, 0, 0.2);
         }
 
         [data-testid="stChatInput"]:focus-within {
             border-color: rgba(159, 170, 255, 0.55);
-            box-shadow: 0 0 0 3px rgba(126, 139, 255, 0.1);
+            box-shadow: 0 0 0 2px rgba(126, 139, 255, 0.1);
         }
 
         [data-testid="stBottom"],
         [data-testid="stBottomBlockContainer"] {
-            background: linear-gradient(180deg, transparent, rgba(13, 16, 22, 0.96) 24%);
+            background: linear-gradient(180deg, transparent, rgba(13, 16, 22, 0.98) 28%);
             border-top: 0;
-            padding-top: 8px;
+            padding-bottom: 4px;
+            padding-top: 2px;
         }
 
         .st-key-composer-shell {
@@ -375,10 +451,11 @@ st.markdown(
             display: flex;
             flex-direction: column;
             font-size: 11px;
-            gap: 3px;
+            gap: 2px;
+            height: 48px;
             justify-content: center;
-            min-height: 38px;
             text-align: right;
+            padding-top: 4px;
         }
 
         .composer-model strong {
@@ -411,12 +488,12 @@ st.markdown(
         [class*="st-key-history-entry-"] button {
             background: transparent !important;
             border: 0 !important;
-            border-radius: 8px !important;
+            border-radius: 6px !important;
             box-shadow: none !important;
             color: #aab2c2 !important;
             justify-content: flex-start !important;
-            min-height: 36px !important;
-            padding: 7px 10px !important;
+            min-height: 28px !important;
+            padding: 4px 8px !important;
             text-align: left !important;
             transform: none !important;
         }
@@ -512,18 +589,6 @@ st.markdown(
             padding: 14px;
         }
 
-        [class*="st-key-image-preview-"] [data-testid="stImage"] img {
-            max-height: 110px;
-            object-fit: contain;
-        }
-
-        [class*="st-key-image-view-"] button[kind="primary"] {
-            background: rgba(93, 212, 193, 0.13) !important;
-            border-color: rgba(93, 212, 193, 0.68) !important;
-            color: #a7eee2 !important;
-            box-shadow: 0 0 0 1px rgba(93, 212, 193, 0.12);
-        }
-
         .welcome-card {
             background:
                 radial-gradient(520px circle at 83% 5%, rgba(132, 117, 255, 0.19), transparent 57%),
@@ -590,45 +655,47 @@ st.markdown(
             align-items: center;
             display: flex;
             flex-direction: column;
+            height: 65vh;
             justify-content: center;
-            min-height: 76vh;
+            margin: 0 auto;
+            max-width: 600px;
             text-align: center;
         }
 
         .loading-logo {
             animation: logo-arrive 700ms ease-out both;
-            filter: drop-shadow(0 14px 36px rgba(118, 137, 255, 0.22));
+            filter: drop-shadow(0 8px 24px rgba(118, 137, 255, 0.18));
             height: auto;
-            margin-bottom: 25px;
-            max-width: min(240px, 62vw);
+            margin-bottom: 14px;
+            max-width: min(120px, 32vw);
             width: 100%;
         }
 
         .loading-kicker {
             color: #a7aec0;
-            font-size: 10px;
+            font-size: 9px;
             font-weight: 700;
-            letter-spacing: 2px;
-            margin-bottom: 12px;
+            letter-spacing: 1.5px;
+            margin-bottom: 6px;
         }
 
         .loading-screen h1 {
-            font-size: 30px !important;
-            margin: 0 0 9px;
+            font-size: 20px !important;
+            margin: 0 0 6px;
         }
 
         .loading-screen p {
             color: #9299a8;
-            font-size: 13px;
+            font-size: 12px;
         }
 
         .loading-line {
             background: linear-gradient(90deg, transparent, #9aa8ff, #8ee8ce, transparent);
             border-radius: 5px;
             height: 2px;
-            margin-top: 22px;
+            margin-top: 14px;
             overflow: hidden;
-            width: 165px;
+            width: 110px;
         }
 
         .loading-line::after {
@@ -697,6 +764,63 @@ st.markdown(
 )
 
 
+# Streamlit reruns can briefly shrink the page, which makes the browser clamp
+# the scroll position. Remember where the user was and put it back.
+st.html(
+    """
+    <script>
+    (() => {
+        if (window.__ordinScrollKeeper) return;
+        window.__ordinScrollKeeper = true;
+        const main = () => document.querySelector('[data-testid="stMain"]');
+        let wanted = 0, atBottom = false, busyUntil = 0, userUntil = 0;
+
+        const userScrolls = () => { userUntil = Date.now() + 500; };
+        ["wheel", "touchstart", "touchmove"].forEach((name) =>
+            document.addEventListener(name, userScrolls, { capture: true, passive: true }));
+        document.addEventListener("keydown", (event) => {
+            if (["PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown", "Tab"]
+                    .includes(event.key)) userScrolls();
+        }, true);
+        document.addEventListener("mousedown", (event) => {
+            if (event.target === main()) userUntil = Infinity;  // scrollbar drag
+        }, true);
+        document.addEventListener("mouseup", () => {
+            if (userUntil === Infinity) userScrolls();
+        }, true);
+
+        document.addEventListener("scroll", (event) => {
+            const el = main();
+            if (event.target !== el) return;
+            const now = Date.now();
+            if (now < userUntil || now >= busyUntil) {
+                wanted = el.scrollTop;
+                atBottom = el.scrollHeight - el.clientHeight - wanted < 40;
+            }
+        }, true);
+
+        const restore = () => {
+            const el = main();
+            const now = Date.now();
+            if (!el || now >= busyUntil || now < userUntil) return;
+            const max = el.scrollHeight - el.clientHeight;
+            // Follow a growing chat, but never scroll past an open canvas.
+            const follow = atBottom && !document.querySelector(".st-key-close_canvas");
+            const target = follow ? max : Math.min(wanted, max);
+            if (Math.abs(el.scrollTop - target) > 2) el.scrollTop = target;
+        };
+        new MutationObserver(() => {
+            busyUntil = Date.now() + 800;
+            restore();
+        }).observe(document.body, { childList: true, subtree: true });
+        setInterval(restore, 100);
+    })();
+    </script>
+    """,
+    unsafe_allow_javascript=True,
+)
+
+
 # ============================================================
 # 4. SESSION STATE
 # ============================================================
@@ -740,6 +864,9 @@ if st.session_state["clear_composer_uploads"]:
     )
     st.session_state["clear_composer_uploads"] = False
 
+if "canvas_session" not in st.session_state:
+    st.session_state.canvas_session = None
+
 if "pending_medsam2_submission" not in st.session_state:
     st.session_state.pending_medsam2_submission = None
 
@@ -749,6 +876,30 @@ if "biomedparse_confirmation_reset" not in st.session_state:
 if st.session_state.biomedparse_confirmation_reset:
     st.session_state["biomedparse_image_confirmed"] = False
     st.session_state.biomedparse_confirmation_reset = False
+
+for confirmation_model in ("medsiglip", "path_foundation", "medsam2", "grounded"):
+    reset_key = f"{confirmation_model}_confirmation_reset"
+    if st.session_state.get(reset_key, False):
+        st.session_state[f"{confirmation_model}_image_confirmed"] = False
+        st.session_state[reset_key] = False
+
+interrupted_turns = False
+for turn in st.session_state.turns:
+    if turn.get("response_status") == "streaming":
+        turn["response_status"] = "interrupted"
+        interrupted_turns = True
+if interrupted_turns and st.session_state.turns:
+    try:
+        history_store.save_conversation(
+            st.session_state.conversation_id,
+            st.session_state.turns,
+        )
+    except Exception:
+        logging.exception("Unable to save interrupted response progress")
+        st.warning(
+            "The interrupted response remains visible in this session but could "
+            "not be saved to chat history."
+        )
 
 # ============================================================
 # 5. LOAD LOCAL MODEL
@@ -766,24 +917,61 @@ def load_engine():
         str(MODEL_PATH),
         backend=litert_lm.Backend.GPU(),
         vision_backend=litert_lm.Backend.GPU(),
+        max_num_tokens=MAX_CONTEXT_TOKENS,
     )
 
     return engine
 
 
-def create_conversation(engine):
+def create_conversation(engine, visual_token_budget=None):
 
     return engine.create_conversation(
         system_message=SYSTEM_PROMPT,
-        max_output_tokens=2048,
+        max_output_tokens=MAX_OUTPUT_TOKENS,
+        visual_token_budget=visual_token_budget,
     )
+
+
+def fresh_conversation(image_count):
+    """Start every question with an empty context window."""
+    previous = st.session_state.conversation
+    if previous is not None and hasattr(previous, "close"):
+        previous.close()
+    st.session_state.conversation = None
+    st.session_state.conversation = create_conversation(
+        st.session_state.engine,
+        MULTI_IMAGE_TOKEN_BUDGET if image_count > 1 else None,
+    )
+    return st.session_state.conversation
+
+
+def history_context(turns, region):
+    """Short text recap, replacing the memory a long conversation would hold."""
+    relevant = [
+        turn
+        for turn in turns
+        if turn.get("response_status", "complete") == "complete"
+        and turn.get("response")
+        # An area question only recalls earlier questions about that same area.
+        and (region is None or turn.get("selected_image_region") == region)
+    ]
+    if not relevant:
+        return ""
+    lines = [
+        "Earlier exchanges, shortened, for context only. "
+        "Answer the current question."
+    ]
+    for turn in relevant[-HISTORY_TURNS:]:
+        lines.append(f"User: {turn['prompt'][:HISTORY_QUESTION_CHARS]}")
+        lines.append(f"Ordin: {turn['response'][:HISTORY_ANSWER_CHARS]}")
+    return "\n".join(lines)
 
 
 # ============================================================
 # 6. STREAM MODEL RESPONSE
 # ============================================================
 
-def stream_response(conversation, user_content):
+def stream_response(conversation, user_content, on_text=None):
 
     for chunk in conversation.send_message_async(
         user_content
@@ -796,7 +984,48 @@ def stream_response(conversation, user_content):
                 text = item.get("text", "")
 
                 if text:
+                    if on_text is not None:
+                        on_text(text)
                     yield text
+
+
+def append_response_chunk(turn_index, text):
+    st.session_state.turns[turn_index]["response"] += text
+
+
+def render_streaming_response(
+    conversation,
+    user_content,
+    turn_index,
+    status_label,
+    status=None,
+):
+    if status is None:
+        status = st.status(status_label, state="running", expanded=False)
+    else:
+        status.update(label=status_label, state="running", expanded=False)
+    try:
+        response = st.write_stream(
+            stream_response(
+                conversation,
+                user_content,
+                on_text=lambda text: append_response_chunk(turn_index, text),
+            )
+        )
+    except Exception:
+        status.update(
+            label="Response could not be completed",
+            state="error",
+            expanded=False,
+        )
+        raise
+
+    status.update(
+        label="Explanation ready",
+        state="complete",
+        expanded=False,
+    )
+    return response
 
 
 # ============================================================
@@ -881,6 +1110,7 @@ with st.sidebar:
         st.session_state.pending_prompt = None
         st.session_state.pending_uploads = []
         st.session_state.pending_medsam2_submission = None
+        close_canvas()
 
         st.rerun()
 
@@ -930,7 +1160,7 @@ with st.sidebar:
         st.rerun()
 
     if history_by_id:
-        with st.container(height=320, border=False):
+        with st.container(height=220, border=False):
             for conversation_id in history_by_id:
                 if st.button(
                     history_label(conversation_id),
@@ -1190,15 +1420,52 @@ def localization_region_status(region):
     return "candidate"
 
 
-def set_image_review_selection(selection_key, view_index):
-    st.session_state[selection_key] = view_index
+def create_medsam2_overlay(
+    source_image_bytes,
+    mask_bytes,
+    color=(0, 229, 255, 120),
+):
+    if not source_image_bytes or not mask_bytes:
+        return mask_bytes
+    if isinstance(source_image_bytes, bytes):
+        src_img = Image.open(io.BytesIO(source_image_bytes))
+    elif isinstance(source_image_bytes, Image.Image):
+        src_img = source_image_bytes
+    else:
+        src_img = Image.open(source_image_bytes)
+
+    if isinstance(mask_bytes, bytes):
+        mask_img = Image.open(io.BytesIO(mask_bytes))
+    elif isinstance(mask_bytes, Image.Image):
+        mask_img = mask_bytes
+    else:
+        mask_img = Image.open(mask_bytes)
+
+    src_rgb = ImageOps.exif_transpose(src_img).convert("RGBA")
+    mask_l = mask_img.resize(src_rgb.size, Image.Resampling.NEAREST).convert("L")
+    color_layer = Image.new("RGBA", src_rgb.size, color)
+    composited = Image.composite(color_layer, src_rgb, mask_l)
+    blended = Image.blend(src_rgb, composited, alpha=0.45)
+    output = io.BytesIO()
+    blended.save(output, format="PNG")
+    return output.getvalue()
 
 
-def render_image_localization(localization, source_image, key_prefix):
-    if localization is None:
+def render_image_localization(
+    localization,
+    source_image,
+    medsam2_mask_png=None,
+    selected_image_region=None,
+    selected_image_region_overlay_png=None,
+):
+    if (
+        localization is None
+        and medsam2_mask_png is None
+        and selected_image_region is None
+    ):
         return
 
-    regions = localization.get("region_overlays") or []
+    regions = (localization.get("region_overlays") or []) if localization else []
     statuses = [localization_region_status(region) for region in regions]
     duplicate_count = statuses.count("duplicate")
     empty_count = statuses.count("empty")
@@ -1215,7 +1482,7 @@ def render_image_localization(localization, source_image, key_prefix):
         <div class="review-panel-heading">
             <div>
                 <h3>Image review</h3>
-                <p>Compare the source image with each model proposal.</p>
+                <p>Review the selected area and experimental model overlays.</p>
             </div>
             <span class="review-mark">Experimental</span>
         </div>
@@ -1233,75 +1500,116 @@ def render_image_localization(localization, source_image, key_prefix):
                 "region": None,
             }
         )
+        if selected_image_region is not None:
+            image_views.append(
+                {
+                    "label": "Selected area",
+                    "image": (
+                        selected_image_region_overlay_png
+                        or image_region.draw_region_overlay(
+                            source_image,
+                            selected_image_region,
+                        )
+                    ),
+                    "caption": "Area selected by the user",
+                    "region": None,
+                }
+            )
     if candidate_regions:
         image_views.extend(
             {
-                "label": region["target"],
+                "label": f"BiomedParse: {region['target']}",
                 "image": region["overlay_png"],
-                "caption": f"Unverified candidate: {region['target']}",
+                "caption": f"BiomedParse candidate: {region['target']}",
                 "region": region,
             }
             for region in candidate_regions
         )
-    elif not regions and localization.get("overlay_png"):
+    elif localization is not None and not regions and localization.get("overlay_png"):
         image_views.append(
             {
-                "label": "Combined overlay",
+                "label": "BiomedParse Overlay",
                 "image": localization["overlay_png"],
-                "caption": "Combined experimental overlay",
+                "caption": "BiomedParse experimental overlay",
                 "region": None,
             }
         )
 
-    if image_views:
-        selection_key = f"image-review-selection-{key_prefix}"
-        selected_index = st.session_state.get(selection_key, 0)
-        if not isinstance(selected_index, int) or not 0 <= selected_index < len(image_views):
-            selected_index = 0
-
-        st.caption("Select a preview to inspect it at full size.")
-        for start in range(0, len(image_views), 3):
-            preview_columns = st.columns(
-                min(3, len(image_views) - start),
-                gap="small",
+    if medsam2_mask_png is not None:
+        mask_items = medsam2_mask_png if isinstance(medsam2_mask_png, list) else [{"label": "MedSAM2 Mask", "mask_png": medsam2_mask_png}]
+        overlay_colors = [(0, 229, 255, 120), (255, 204, 0, 120), (255, 105, 180, 120)]
+        for idx, item in enumerate(mask_items):
+            label = item.get("label", "MedSAM2 Mask") if isinstance(item, dict) else "MedSAM2 Mask"
+            png_bytes = item.get("mask_png") if isinstance(item, dict) else item
+            color = overlay_colors[idx % len(overlay_colors)]
+            display_mask = (
+                create_medsam2_overlay(source_image, png_bytes, color=color)
+                if source_image
+                else png_bytes
             )
-            for offset, (column, image_view) in enumerate(
-                zip(preview_columns, image_views[start:start + 3])
-            ):
-                view_index = start + offset
-                with column:
-                    with st.container(
-                        key=f"image-preview-{key_prefix}-{view_index}"
-                    ):
-                        st.image(image_view["image"], width="stretch")
-                    st.button(
-                        image_view["label"],
-                        key=f"image-view-{key_prefix}-{view_index}",
-                        type="primary" if view_index == selected_index else "secondary",
-                        use_container_width=True,
-                        on_click=set_image_review_selection,
-                        args=(selection_key, view_index),
-                    )
+            image_views.append(
+                {
+                    "label": label,
+                    "image": display_mask,
+                    "caption": f"{label} (experimental outline)",
+                    "region": None,
+                }
+            )
 
-        selected_view = image_views[selected_index]
+    if image_views:
+        primary_index = 0
+        preferred_label = (
+            "Selected area"
+            if selected_image_region is not None
+            else "MedSAM2 Mask"
+            if medsam2_mask_png is not None
+            else None
+        )
+        if preferred_label is not None:
+            primary_index = next(
+                (
+                    index for index, view in enumerate(image_views)
+                    if view["label"].startswith(preferred_label)
+                ),
+                0,
+            )
+        elif candidate_regions:
+            primary_index = next(
+                (
+                    index for index, view in enumerate(image_views)
+                    if view["region"] is not None
+                ),
+                0,
+            )
+
+        primary_view = image_views[primary_index]
         st.image(
-            selected_view["image"],
-            caption=selected_view["caption"],
+            primary_view["image"],
+            caption=primary_view["caption"],
             width="stretch",
         )
-        selected_region = selected_view["region"]
-        if selected_region is not None:
-            caption = (
-                f"Mask area: {selected_region['mask_area_fraction']:.1%} "
+        if primary_view["region"] is not None:
+            st.caption(
+                f"Mask area: {primary_view['region']['mask_area_fraction']:.1%} "
                 "(not a confidence score)"
             )
-            detection_p_value = selected_region.get("detection_p_value")
+            detection_p_value = primary_view["region"].get("detection_p_value")
             if detection_p_value is not None:
-                caption += (
-                    "; mask-statistics adjusted p-value: "
+                st.caption(
+                    "Mask-statistics adjusted p-value: "
                     f"{detection_p_value:.4g}"
                 )
-            st.caption(caption)
+        other_views = [
+            view for index, view in enumerate(image_views)
+            if index != primary_index
+        ]
+        if other_views:
+            st.caption("Other image views")
+            preview_columns = st.columns(min(2, len(other_views)), gap="small")
+            for index, image_view in enumerate(other_views):
+                with preview_columns[index % len(preview_columns)]:
+                    st.image(image_view["image"], width="stretch")
+                    st.caption(image_view["caption"])
     else:
         st.markdown(
             '<div class="review-empty">No image preview is available for this '
@@ -1309,64 +1617,42 @@ def render_image_localization(localization, source_image, key_prefix):
             unsafe_allow_html=True,
         )
 
-    st.caption(
-        f"{len(candidate_regions)} candidate mask(s); "
-        f"{rejected_count} rejected, {duplicate_count} repeated, "
-        f"{empty_count} empty, {len(unsupported_regions)} unsupported. "
-        "Mask area is not confidence."
-    )
-    st.markdown(
-        '<div class="review-caveat">Unverified model proposals only; these are '
-        "not confirmed localizations or medical findings.</div>",
-        unsafe_allow_html=True,
-    )
-
-    if not candidate_regions and regions:
+    if localization is not None:
+        st.caption(
+            f"{len(candidate_regions)} BiomedParse candidate mask(s); "
+            f"{rejected_count} rejected, {duplicate_count} repeated, "
+            f"{empty_count} empty, {len(unsupported_regions)} unsupported. "
+            "Mask area is not confidence."
+        )
         st.markdown(
-            '<div class="review-empty">No candidate masks are available to '
-            "display. See the status details below.</div>",
+            '<div class="review-caveat">Unverified model proposals only; these are '
+            "not confirmed localizations or medical findings.</div>",
             unsafe_allow_html=True,
         )
 
-    if unsupported_regions:
-        unsupported_targets = ", ".join(
-            region["target"] for region in unsupported_regions
-        )
-        st.info(
-            "Not processed because these prompts are outside the selected "
-            f"dataset's supported targets: {unsupported_targets}."
-        )
-    if rejected_count:
-        st.info(
-            f"{rejected_count} mask(s) failed the documented "
-            "mask-statistics check (adjusted p-value below 0.05) and are hidden."
-        )
-
-    with st.expander("How to interpret these masks", expanded=False):
-        st.warning(
-            "These are unverified model proposals, not confirmed localizations. "
-            "The model provides no calibrated confidence that a candidate matches "
-            "the requested anatomy. Verify every mask independently; do not use "
-            "it as a medical finding."
-        )
-        for region, status in zip(regions, statuses):
-            if status == "duplicate":
-                st.info(
-                    f"{region['target']}: no separate mask; the output matches "
-                    f"{region['duplicate_of']}."
-                )
-            elif status == "empty":
-                st.info(f"{region['target']}: no mask pixels were returned.")
-            elif status == "rejected":
-                p_value = region.get("detection_p_value")
-                st.info(
-                    f"{region['target']}: rejected by the documented "
-                    "mask-statistics check "
-                    f"(adjusted p-value {p_value:.4g})."
-                )
+        if unsupported_regions:
+            unsupported_targets = ", ".join(
+                region["target"] for region in unsupported_regions
+            )
+            st.info(
+                "BiomedParse: Prompts outside selected "
+                f"dataset targets: {unsupported_targets}."
+            )
+        if rejected_count:
+            st.info(
+                f"{rejected_count} mask(s) failed the documented "
+                "mask-statistics check (adjusted p-value below 0.05) and are hidden."
+            )
 
 
-def render_attachment_review_layout(attachments, key_prefix, localization):
+def render_attachment_review_layout(
+    attachments,
+    key_prefix,
+    localization,
+    medsam2_mask_png=None,
+    selected_image_region=None,
+    selected_image_region_overlay_png=None,
+):
     image_attachments = [
         attachment
         for attachment in attachments
@@ -1379,9 +1665,19 @@ def render_attachment_review_layout(attachments, key_prefix, localization):
     )
     with image_column:
         with st.container(border=True):
-            if localization is not None:
+            if (
+                localization is not None
+                or medsam2_mask_png is not None
+                or selected_image_region is not None
+            ):
                 source_image = image_attachments[0]["data"] if image_attachments else None
-                render_image_localization(localization, source_image, key_prefix)
+                render_image_localization(
+                    localization,
+                    source_image,
+                    medsam2_mask_png,
+                    selected_image_region,
+                    selected_image_region_overlay_png,
+                )
                 other_attachments = [
                     attachment for attachment in attachments
                     if attachment not in image_attachments
@@ -1419,6 +1715,72 @@ def render_attachment_review_layout(attachments, key_prefix, localization):
     return response_container
 
 
+def render_multimodal_results(
+    medsiglip_result=None,
+    medsam2_result=None,
+    medsam2_mask_png=None,
+    path_foundation_result=None,
+    path_foundation_embedding_json=None,
+    key_prefix="",
+):
+    if medsiglip_result is not None:
+        with st.expander("Description comparison scores", expanded=False):
+            for candidate in medsiglip_result["candidates"]:
+                st.write(
+                    f"{candidate['rank']}. {candidate['text']}: "
+                    f"{candidate['score']:.6g}"
+                )
+            st.caption(
+                "Experimental raw similarity scores. They are not calibrated "
+                "probabilities or clinical decisions."
+            )
+
+    if medsam2_result is not None and medsam2_mask_png is not None:
+        mask_items = medsam2_mask_png if isinstance(medsam2_mask_png, list) else [{"label": "MedSAM2 Candidate Mask", "mask_png": medsam2_mask_png}]
+        res_dict = medsam2_result.get("result", {}) if isinstance(medsam2_result, dict) else {}
+        artifact_id = res_dict.get("mask_artifact_id", "medsam2")
+        with st.expander("MedSAM2 candidate masks", expanded=False):
+            for idx, item in enumerate(mask_items):
+                lbl = item.get("label", "MedSAM2 Mask") if isinstance(item, dict) else "MedSAM2 Mask"
+                png_bytes = item.get("mask_png") if isinstance(item, dict) else item
+                if png_bytes and isinstance(png_bytes, bytes):
+                    st.download_button(
+                        f"Download {lbl} (PNG)",
+                        data=png_bytes,
+                        file_name=f"{lbl.lower().replace(' ', '-').replace(':', '')}-{artifact_id}-{idx}.png",
+                        mime="image/png",
+                        key=f"medsam2-mask-dl-{key_prefix}-{idx}",
+                    )
+            st.caption(
+                "These candidate masks are separate from MedGemma's answer and are not validated clinical evidence."
+            )
+
+    if (
+        path_foundation_result is not None
+        and path_foundation_embedding_json is not None
+    ):
+        result = path_foundation_result["result"]
+        with st.expander("Tissue feature extraction", expanded=False):
+            st.write(f"Dimensions: {result['dimensions']}")
+            st.write(f"Dtype: {result['dtype']}")
+            st.write(f"Artifact ID: {result['embedding_artifact_id']}")
+            st.download_button(
+                "Download embedding JSON",
+                data=path_foundation_embedding_json,
+                file_name=f"tissue-features-{result['embedding_artifact_id']}.json",
+                mime="application/json",
+                key=(
+                    f"path-foundation-download-{key_prefix}-"
+                    f"{result['embedding_artifact_id']}"
+                ),
+            )
+            st.caption(
+                "This embedding is separate from MedGemma's answer and has "
+                "no direct clinical interpretation. Path Foundation uses a "
+                "center crop resized to 224 × 224; image edges may be excluded."
+            )
+
+
 def render_user_request(prompt, has_attachments):
     if has_attachments:
         with st.expander("Your request", expanded=False):
@@ -1434,8 +1796,8 @@ def confirm_medsam2_submission():
         return
 
     st.write(
-        "Before creating a candidate mask, confirm the image is de-identified. "
-        "The full image is processed automatically."
+        "MedSAM2 will create an experimental outline for the area you marked. "
+        "Confirm the image is de-identified."
     )
     confirmed = st.checkbox(
         "I confirm the attached image is de-identified.",
@@ -1444,15 +1806,19 @@ def confirm_medsam2_submission():
     confirm_column, cancel_column = st.columns(2)
     with confirm_column:
         if st.button(
-            "Confirm and create mask",
+            "Confirm and outline area",
             disabled=not confirmed,
             type="primary",
             use_container_width=True,
         ):
             st.session_state["pending_prompt"] = pending["prompt"]
             st.session_state["pending_uploads"] = pending["uploads"]
+            st.session_state["pending_image_region"] = pending.get("region")
+            st.session_state["pending_image_region_overlay"] = pending.get(
+                "region_overlay"
+            )
             st.session_state["pending_medsam2_submission"] = None
-            st.session_state["medsam2_image_confirmed"] = True
+            st.session_state["medsam2_approved"] = True
             st.rerun()
     with cancel_column:
         if st.button("Cancel", use_container_width=True):
@@ -1460,21 +1826,77 @@ def confirm_medsam2_submission():
             st.rerun()
 
 
+def turn_matches_canvas(turn, session):
+    if session is None or turn.get("selected_image_region") is None:
+        return False
+    for attachment in attachments_for_turn(turn):
+        if Path(attachment["name"]).suffix.lower() in IMAGE_EXTENSIONS:
+            fingerprint = hashlib.sha256(attachment["data"]).hexdigest()
+            return fingerprint == session["fingerprint"]
+    return False
+
+
 for turn_index, turn in enumerate(displayed_turns):
+    if (
+        chat_enabled
+        and turn_matches_canvas(turn, st.session_state.canvas_session)
+        and turn.get("localization") is None
+        and turn.get("medsam2_result") is None
+    ):
+        # Shown in the canvas history instead of twice on the page.
+        continue
     attachments = attachments_for_turn(turn)
     with st.chat_message("user"):
         render_user_request(turn["prompt"], bool(attachments))
 
     with st.chat_message("assistant"):
-        if attachments:
+        if turn.get("grounded") and attachments:
+            grounding.render(
+                turn["grounded"],
+                next(
+                    item["data"]
+                    for item in attachments
+                    if Path(item["name"]).suffix.lower() in IMAGE_EXTENSIONS
+                ),
+                f"{selected_history_id}-{turn_index}",
+                worker_is_ready(
+                    load_worker_health(medsam2_client.DEFAULT_SERVICE_URL),
+                    require_2d=True,
+                ),
+                create_medsam2_overlay,
+            )
+        elif attachments:
             response_column = render_attachment_review_layout(
                 attachments,
                 f"{selected_history_id}-{turn_index}",
                 turn.get("localization"),
+                turn.get("medsam2_mask_png"),
+                turn.get("selected_image_region"),
+                turn.get("selected_image_region_overlay_png"),
             )
             with response_column:
+                render_multimodal_results(
+                    medsiglip_result=turn.get("medsiglip_result"),
+                    medsam2_result=turn.get("medsam2_result"),
+                    medsam2_mask_png=turn.get("medsam2_mask_png"),
+                    path_foundation_result=turn.get("path_foundation_result"),
+                    path_foundation_embedding_json=turn.get(
+                        "path_foundation_embedding_json"
+                    ),
+                    key_prefix=f"{selected_history_id}-{turn_index}",
+                )
+                if turn.get("response_status") == "interrupted":
+                    st.warning(
+                        "Response generation was interrupted. The text shown may "
+                        "be incomplete."
+                    )
                 st.markdown(turn["response"])
         else:
+            if turn.get("response_status") == "interrupted":
+                st.warning(
+                    "Response generation was interrupted. The text shown may "
+                    "be incomplete."
+                )
             st.markdown(turn["response"])
 
 
@@ -1482,256 +1904,520 @@ for turn_index, turn in enumerate(displayed_turns):
 # 12. CHAT INPUT
 # ============================================================
 
-with st.bottom:
+def render_composer_shell(chat_enabled):
+    prompt = None
+    uploaded_files = []
+    image_uploads = []
+    region_selection_enabled = False
+    biomedparse_datasets = {}
+    biomedparse_error_message = None
+
     with st.container(key="composer-shell"):
-        prompt = None
-        uploaded_files = []
-        request_medsam2_confirmation = False
-        biomedparse_datasets = {}
-        biomedparse_error_message = None
-        if chat_enabled:
-            medsiglip_health = load_worker_health(
-                medsiglip_client.DEFAULT_SERVICE_URL
-            )
-            medsam2_health = load_worker_health(
-                medsam2_client.DEFAULT_SERVICE_URL
-            )
-            path_foundation_health = load_worker_health(
-                path_foundation_client.DEFAULT_SERVICE_URL
-            )
-            medsiglip_available = worker_is_ready(medsiglip_health)
-            medsam2_available = worker_is_ready(medsam2_health, require_2d=True)
-            path_foundation_available = worker_is_ready(path_foundation_health)
+        col_input, col_model = st.columns([10, 3], gap="medium")
+        with col_input:
+            if chat_enabled:
+                medsiglip_health = load_worker_health(
+                    medsiglip_client.DEFAULT_SERVICE_URL
+                )
+                medsam2_health = load_worker_health(
+                    medsam2_client.DEFAULT_SERVICE_URL
+                )
+                path_foundation_health = load_worker_health(
+                    path_foundation_client.DEFAULT_SERVICE_URL
+                )
+                medsiglip_available = worker_is_ready(medsiglip_health)
+                medsam2_available = worker_is_ready(medsam2_health, require_2d=True)
+                path_foundation_available = worker_is_ready(path_foundation_health)
 
-            try:
-                biomedparse_datasets = load_biomedparse_capabilities()
-            except biomedparse_client.BiomedParseError as error:
-                logging.info("Image-region worker is unavailable: %s", error)
-                biomedparse_error_message = str(error)
-            biomedparse_available = bool(biomedparse_datasets)
+                try:
+                    biomedparse_datasets = load_biomedparse_capabilities()
+                except biomedparse_client.BiomedParseError as error:
+                    logging.info("Image-region worker is unavailable: %s", error)
+                    biomedparse_error_message = str(error)
+                biomedparse_available = bool(biomedparse_datasets)
 
-            if not biomedparse_available:
-                st.session_state["biomedparse_enabled"] = False
-            if not medsiglip_available:
-                st.session_state["medsiglip_enabled"] = False
-            if not medsam2_available:
-                st.session_state["medsam2_enabled"] = False
-            if not path_foundation_available:
-                st.session_state["path_foundation_enabled"] = False
+                if not biomedparse_available:
+                    st.session_state["biomedparse_enabled"] = False
+                if not medsiglip_available:
+                    st.session_state["medsiglip_enabled"] = False
+                if not medsam2_available:
+                    st.session_state["medsam2_enabled"] = False
+                if not path_foundation_available:
+                    st.session_state["path_foundation_enabled"] = False
 
-            with st.container(key="composer-input-row"):
-                with st.popover(
-                    "＋",
-                    help="Attach files or choose image actions",
-                    key="capability-menu",
-                ):
-                    st.markdown("#### Files & image actions")
-                    st.caption(
-                        "Attach files and choose actions for this message. "
-                        "Unavailable actions are hidden."
-                    )
-                    uploaded_files = st.file_uploader(
-                        "Attach images or documents",
-                        type=SUPPORTED_FILE_TYPES,
-                        accept_multiple_files=True,
-                        max_upload_size=MAX_UPLOAD_SIZE_MB,
-                        key=st.session_state["composer_upload_widget_key"],
-                    ) or []
-
-                    st.checkbox(
-                        "Analyze image regions",
-                        key="biomedparse_enabled",
-                        disabled=not biomedparse_available,
-                        help=(
-                            "Temporarily unavailable because its local worker is "
-                            "not responding."
-                            if not biomedparse_available
-                            else "Find supported regions in one 2D image."
-                        ),
-                    )
-                    if not biomedparse_available:
+                with st.container(key="composer-input-row"):
+                    with st.popover(
+                        "＋",
+                        help="Attach files or choose image actions",
+                        key="capability-menu",
+                    ):
+                        st.markdown("#### Files & image actions")
                         st.caption(
-                            biomedparse_error_message
-                            or "Image-region analysis is temporarily unavailable."
+                            "Attach files and choose actions for this message. "
+                            "Unavailable actions are hidden."
                         )
+                        uploaded_files = st.file_uploader(
+                            "Attach images or documents",
+                            type=SUPPORTED_FILE_TYPES,
+                            accept_multiple_files=True,
+                            max_upload_size=MAX_UPLOAD_SIZE_MB,
+                            key=st.session_state["composer_upload_widget_key"],
+                        ) or []
 
-                    if st.session_state.get("biomedparse_enabled", False):
-                        if biomedparse_datasets:
-                            selected_dataset = st.selectbox(
-                                "Image type",
-                                options=sorted(biomedparse_datasets),
-                                format_func=lambda value: value.replace("-", " · "),
-                                key="biomedparse_dataset",
+                        image_uploads = [
+                            item for item in uploaded_files
+                            if Path(item.name).suffix.lower() in IMAGE_EXTENSIONS
+                        ]
+                        canvas_session = st.session_state.canvas_session
+                        if len(image_uploads) > 1:
+                            close_canvas()
+                            canvas_session = None
+                        elif canvas_session and image_uploads:
+                            # A newly attached image replaces the canvas image.
+                            open_canvas(image_uploads[0])
+                        has_canvas_image = (
+                            len(image_uploads) == 1 or canvas_session is not None
+                        )
+                        if canvas_session is not None:
+                            st.session_state["image_region_enabled"] = True
+                        elif not has_canvas_image:
+                            st.session_state["image_region_enabled"] = False
+                            st.session_state["medsam2_enabled"] = False
+                        region_selection_enabled = st.checkbox(
+                            "Select an area for MedGemma to explain",
+                            key="image_region_enabled",
+                            disabled=not has_canvas_image,
+                            on_change=on_region_toggle,
+                            help="Draw a box or freehand mark on one attached image.",
+                        )
+                        if len(image_uploads) > 1:
+                            st.caption("Area selection supports one image per message.")
+                        if region_selection_enabled and len(image_uploads) == 1:
+                            open_canvas(image_uploads[0])
+
+                        can_ground = (
+                            len(image_uploads) == 1 and not region_selection_enabled
+                        )
+                        st.checkbox(
+                            "Point to findings on the image",
+                            key="grounded_enabled",
+                            disabled=not can_ground,
+                            help=(
+                                "MedGemma lists its findings; choose one to see "
+                                "where it is."
+                            ),
+                        )
+                        if can_ground and st.session_state.get("grounded_enabled"):
+                            st.checkbox(
+                                "De-identified image (allows MedSAM2 outlines)",
+                                key="grounded_image_confirmed",
                             )
-                            supported_targets = biomedparse_datasets[selected_dataset]
+
+                        smart_pipeline = False
+                        if biomedparse_available and medsam2_available:
+                            smart_pipeline = st.checkbox(
+                                "⚡ Smart Clinical Auto-Pipeline",
+                                key="smart_clinical_pipeline_enabled",
+                                help="Automatically coordinates BiomedParse region localization and MedSAM2 precision masking, synthesized together with MedGemma reasoning.",
+                            )
+
+                        st.checkbox(
+                            "Analyze image regions",
+                            key="biomedparse_enabled",
+                            disabled=not biomedparse_available,
+                            help=(
+                                "Temporarily unavailable because its local worker is "
+                                "not responding."
+                                if not biomedparse_available
+                                else "Find supported regions in one 2D image."
+                            ),
+                        )
+                        if not biomedparse_available:
                             st.caption(
-                                "Available targets: " + ", ".join(supported_targets)
+                                biomedparse_error_message
+                                or "Image-region analysis is temporarily unavailable."
                             )
+
+                        if st.session_state.get("biomedparse_enabled", False) or smart_pipeline:
+                            if biomedparse_datasets:
+                                selected_dataset = st.selectbox(
+                                    "Image type",
+                                    options=sorted(biomedparse_datasets),
+                                    format_func=lambda value: value.replace("-", " · "),
+                                    key="biomedparse_dataset",
+                                )
+                                supported_targets = biomedparse_datasets[selected_dataset]
+                                st.caption(
+                                    "Available targets: " + ", ".join(supported_targets)
+                                )
+                                st.text_area(
+                                    "Regions to analyze (one per line)",
+                                    value="\n".join(supported_targets),
+                                    height=90,
+                                    key=f"biomedparse_targets_{selected_dataset}",
+                                    help=(
+                                        "Only targets supported for selected image type."
+                                    ),
+                                )
+                            st.checkbox(
+                                "I confirm the attached image is de-identified and matches the selected type.",
+                                key="biomedparse_image_confirmed",
+                            )
+                        else:
+                            if not smart_pipeline:
+                                st.session_state["biomedparse_image_confirmed"] = False
+
+                        if medsiglip_available:
+                            st.checkbox(
+                                "Compare with descriptions",
+                                key="medsiglip_enabled",
+                            )
+                        if medsiglip_available and st.session_state.get("medsiglip_enabled", False):
                             st.text_area(
-                                "Regions to analyze (one per line)",
-                                value="\n".join(supported_targets),
+                                "Descriptions to compare (one per line)",
+                                value="normal\nabnormal",
                                 height=90,
-                                key=f"biomedparse_targets_{selected_dataset}",
-                                help=(
-                                    "Only targets supported for the selected image "
-                                    "type are processed."
-                                ),
+                                key="medsiglip_candidates",
                             )
-                        st.checkbox(
-                            "I confirm the attached image is de-identified and "
-                            "matches the selected image type.",
-                            key="biomedparse_image_confirmed",
-                        )
-                    else:
-                        st.session_state["biomedparse_image_confirmed"] = False
+                            st.checkbox(
+                                "I confirm the attached image is de-identified.",
+                                key="medsiglip_image_confirmed",
+                            )
+                        else:
+                            st.session_state["medsiglip_image_confirmed"] = False
 
-                    if medsiglip_available:
-                        st.checkbox(
-                            "Compare with descriptions",
-                            key="medsiglip_enabled",
-                        )
-                    if (
-                        medsiglip_available
-                        and st.session_state.get("medsiglip_enabled", False)
+                        if medsam2_available:
+                            st.checkbox(
+                                "Outline selected area",
+                                key="medsam2_enabled",
+                                disabled=not st.session_state.get("image_region_enabled", False),
+                                help="Requires selecting an area on the image first.",
+                            )
+                        if medsam2_available and st.session_state.get("medsam2_enabled", False):
+                            st.checkbox(
+                                "I confirm the attached image is de-identified.",
+                                key="medsam2_image_confirmed",
+                            )
+                        elif not medsam2_available:
+                            st.session_state["medsam2_image_confirmed"] = False
+
+                        if path_foundation_available:
+                            st.checkbox(
+                                "Extract tissue features",
+                                key="path_foundation_enabled",
+                            )
+                        if path_foundation_available and st.session_state.get("path_foundation_enabled", False):
+                            st.checkbox(
+                                "I confirm this is de-identified H&E pathology content.",
+                                key="path_foundation_image_confirmed",
+                            )
+                        else:
+                            st.session_state["path_foundation_image_confirmed"] = False
+
+                    submitted_message = st.chat_input(
+                        "Ask a question or attach a file..."
+                    )
+                if isinstance(submitted_message, str):
+                    prompt = submitted_message.strip()
+                elif submitted_message is not None:
+                    prompt = submitted_message.text.strip()
+
+                if uploaded_files and not prompt:
+                    if st.button(
+                        "Review attached files",
+                        key="send_attachments_only",
+                        type="secondary",
                     ):
-                        st.text_area(
-                            "Descriptions to compare (one per line)",
-                            value="normal\nabnormal",
-                            height=90,
-                            key="medsiglip_candidates",
+                        names = ", ".join(
+                            uploaded_file.name for uploaded_file in uploaded_files
                         )
-                        st.caption(
-                            "Scores are raw similarities, not probabilities or "
-                            "clinical conclusions."
-                        )
-                        st.checkbox(
-                            "I confirm the attached image is de-identified and "
-                            "the descriptions are reviewed.",
-                            key="medsiglip_image_confirmed",
-                        )
-                    else:
-                        st.session_state["medsiglip_image_confirmed"] = False
+                        prompt = f"Please review the attached file(s): {names}"
 
-                    if medsam2_available:
-                        st.checkbox(
-                            "Create a 2D mask",
-                            key="medsam2_enabled",
-                        )
-                    if (
-                        medsam2_available
-                        and st.session_state.get("medsam2_enabled", False)
-                    ):
-                        st.caption(
-                            "No area selection is needed; the full image is analyzed. "
-                            "3D and video are not available."
-                        )
-                    elif not medsam2_available:
-                        st.session_state["medsam2_image_confirmed"] = False
-
-                    if path_foundation_available:
-                        st.checkbox(
-                            "Extract tissue features",
-                            key="path_foundation_enabled",
-                        )
-                    if (
-                        path_foundation_available
-                        and st.session_state.get("path_foundation_enabled", False)
-                    ):
-                        st.caption(
-                            "For one exact 224 × 224 H&E patch. Feature extraction "
-                            "only; no classifier or diagnosis."
-                        )
-                        st.checkbox(
-                            "I confirm the attached image is an exact 224 × 224 "
-                            "de-identified H&E patch.",
-                            key="path_foundation_image_confirmed",
-                        )
-                    else:
-                        st.session_state["path_foundation_image_confirmed"] = False
-
-                submitted_message = st.chat_input(
-                    "Ask a question or attach a file..."
-                )
-            if isinstance(submitted_message, str):
-                prompt = submitted_message.strip()
-            elif submitted_message is not None:
-                prompt = submitted_message.text.strip()
-
-            if uploaded_files and not prompt:
-                if st.button(
-                    "Review attached files",
-                    key="send_attachments_only",
-                    type="secondary",
+                canvas_session = st.session_state.canvas_session
+                if (
+                    prompt
+                    and region_selection_enabled
+                    and canvas_session is not None
+                    and not image_uploads
                 ):
-                    names = ", ".join(
-                        uploaded_file.name for uploaded_file in uploaded_files
-                    )
-                    prompt = f"Please review the attached file(s): {names}"
+                    uploaded_files = [CanvasUpload(canvas_session), *uploaded_files]
 
-            if (
-                prompt
-                and st.session_state.get("medsam2_enabled", False)
-                and any(
-                    Path(uploaded_file.name).suffix.lower() in IMAGE_EXTENSIONS
-                    for uploaded_file in uploaded_files
-                )
-            ):
-                st.session_state["pending_medsam2_submission"] = {
-                    "prompt": prompt,
-                    "uploads": [
-                        {
-                            "name": uploaded_file.name,
-                            "media_type": uploaded_file.type,
-                            "data": uploaded_file.getvalue(),
+                if (
+                    prompt
+                    and st.session_state.get("medsam2_enabled", False)
+                    and any(
+                        Path(item.name).suffix.lower() in IMAGE_EXTENSIONS
+                        for item in uploaded_files
+                    )
+                ):
+                    region = st.session_state.get("image_region_selection_box")
+                    if region is None:
+                        st.error("Mark an area on the canvas before using MedSAM2.")
+                    else:
+                        st.session_state["pending_medsam2_submission"] = {
+                            "prompt": prompt,
+                            "uploads": [
+                                {
+                                    "name": item.name,
+                                    "media_type": item.type,
+                                    "data": item.getvalue(),
+                                }
+                                for item in uploaded_files
+                            ],
+                            "region": region,
+                            "region_overlay": st.session_state.get(
+                                "image_region_selection_overlay"
+                            ),
                         }
-                        for uploaded_file in uploaded_files
-                    ],
-                }
-                st.session_state["medsam2_submit_confirmed"] = False
-                prompt = None
-                uploaded_files = []
-                request_medsam2_confirmation = True
+                        st.session_state["medsam2_submit_confirmed"] = False
+                    prompt = None
+                    uploaded_files = []
 
-            if not prompt and st.session_state.pending_prompt:
-                prompt = st.session_state.pending_prompt
-                st.session_state.pending_prompt = None
-                uploaded_files = st.session_state.pending_uploads
-                st.session_state.pending_uploads = []
+                if not prompt and st.session_state.pending_prompt:
+                    prompt = st.session_state.pending_prompt
+                    st.session_state.pending_prompt = None
+                    uploaded_files = st.session_state.pending_uploads
+                    st.session_state.pending_uploads = []
 
-            active_capabilities = [
-                (key, label)
-                for key, label in IMAGE_CAPABILITIES
-                if st.session_state.get(key, False)
-            ]
-            if active_capabilities:
-                with st.container(key="capability-chips"):
-                    chip_columns = st.columns(
-                        len(active_capabilities),
-                        gap="small",
-                    )
-                    for column, (key, label) in zip(
-                        chip_columns,
-                        active_capabilities,
-                    ):
-                        with column:
-                            st.button(
-                                f"{label}  ×",
-                                key=f"remove_capability_{key}",
-                                help=f"Remove {label}",
-                                type="tertiary",
-                                on_click=clear_capability,
-                                args=(key,),
-                            )
-        else:
-            st.caption("History view · start a new chat to send a message.")
+                active_capabilities = [
+                    (key, label)
+                    for key, label in IMAGE_CAPABILITIES
+                    if st.session_state.get(key, False)
+                ]
+                if active_capabilities:
+                    with st.container(key="capability-chips"):
+                        chip_columns = st.columns(
+                            len(active_capabilities),
+                            gap="small",
+                        )
+                        for column, (key, label) in zip(
+                            chip_columns,
+                            active_capabilities,
+                        ):
+                            with column:
+                                st.button(
+                                    f"{label}  ×",
+                                    key=f"remove_capability_{key}",
+                                    help=f"Remove {label}",
+                                    type="tertiary",
+                                    on_click=clear_capability,
+                                    args=(key,),
+                                )
+            else:
+                st.caption("History view · start a new chat to send a message.")
 
-        st.markdown(
-            '<div class="composer-model"><strong><span class="status-dot"></span> '
-            'Google MedGemma 2 E4B</strong><span>LiteRT-LM &nbsp;·&nbsp; GPU &nbsp;·&nbsp; Local</span></div>',
-            unsafe_allow_html=True,
+        with col_model:
+            st.markdown(
+                '<div class="composer-model"><strong><span class="status-dot"></span> '
+                'Google MedGemma 2 E4B</strong><span>LiteRT-LM &nbsp;·&nbsp; GPU &nbsp;·&nbsp; Local</span></div>',
+                unsafe_allow_html=True,
+            )
+
+    canvas_selection_box = None
+    canvas_selection_overlay_png = None
+    if region_selection_enabled:
+        canvas_selection_box = st.session_state.get("image_region_selection_box")
+        canvas_selection_overlay_png = st.session_state.get(
+            "image_region_selection_overlay"
         )
+    return (
+        prompt,
+        uploaded_files,
+        canvas_selection_box,
+        canvas_selection_overlay_png,
+        region_selection_enabled,
+    )
 
-if request_medsam2_confirmation or st.session_state.pending_medsam2_submission:
+
+def render_canvas_turn(turn, key_prefix, show_area=False):
+    st.markdown(f"**{turn['prompt']}**")
+    if show_area and turn.get("selected_image_region_overlay_png"):
+        st.image(turn["selected_image_region_overlay_png"], width=180)
+    render_multimodal_results(
+        medsiglip_result=turn.get("medsiglip_result"),
+        medsam2_result=turn.get("medsam2_result"),
+        medsam2_mask_png=turn.get("medsam2_mask_png"),
+        path_foundation_result=turn.get("path_foundation_result"),
+        path_foundation_embedding_json=turn.get("path_foundation_embedding_json"),
+        key_prefix=key_prefix,
+    )
+    if turn.get("response_status") == "interrupted":
+        st.warning("Response generation was interrupted and may be incomplete.")
+    st.markdown(turn["response"])
+    st.button(
+        "Use this area again",
+        key=f"reuse-area-{key_prefix}",
+        on_click=reuse_area,
+        args=(
+            turn["selected_image_region"],
+            turn.get("selected_image_region_overlay_png"),
+        ),
+    )
+
+
+def render_canvas_workspace(session, prompt):
+    """Draw the persistent canvas. Returns where the live answer should stream."""
+    live_container = None
+    live_status = None
+    source_bytes = session["data"]
+    try:
+        with Image.open(io.BytesIO(source_bytes)) as source:
+            source_image = ImageOps.exif_transpose(source).convert("RGB")
+        image_width, image_height = source_image.size
+        display_scale = min(640 / image_width, 640 / image_height, 1)
+        canvas_width = max(1, round(image_width * display_scale))
+        canvas_height = max(1, round(image_height * display_scale))
+        canvas_background = source_image.resize(
+            (canvas_width, canvas_height),
+            Image.Resampling.LANCZOS,
+        )
+    except (OSError, Image.DecompressionBombError) as error:
+        st.error(f"Could not open the selected image: {error}")
+        st.button("Close canvas", key="close_broken_canvas", on_click=close_canvas)
+        return live_container, live_status
+
+    canvas_turns = [
+        (index, turn)
+        for index, turn in enumerate(st.session_state.turns)
+        if turn_matches_canvas(turn, session)
+    ]
+    canvas_column, response_column = st.columns(
+        [1.05, 1],
+        gap="medium",
+        vertical_alignment="top",
+    )
+
+    with canvas_column:
+        with st.container(border=True):
+            st.markdown("#### Image canvas")
+            st.caption(session["name"])
+            selection_box = st.session_state.get("image_region_selection_box")
+            overlay_png = st.session_state.get("image_region_selection_overlay")
+            if prompt:
+                st.image(overlay_png or source_bytes, width="stretch")
+            elif selection_box is not None:
+                st.image(overlay_png or source_bytes, width="stretch")
+                st.caption(
+                    "Area selected. Ask as many questions about it as you need."
+                )
+                st.button(
+                    "Select a different area",
+                    key="reselect_area",
+                    on_click=clear_area_selection,
+                    use_container_width=True,
+                )
+            else:
+                modes = ["rect", "freedraw"]
+                draw_mode = st.selectbox(
+                    "Selection tool",
+                    options=modes,
+                    index=modes.index(
+                        st.session_state.get("canvas_draw_mode", "rect")
+                    ),
+                    format_func=lambda value: (
+                        "Draw a box" if value == "rect" else "Freehand"
+                    ),
+                    key="image-region-draw-mode",
+                )
+                st.session_state["canvas_draw_mode"] = draw_mode
+                canvas = image_canvas.drawable_canvas(
+                    canvas_background,
+                    canvas_width,
+                    canvas_height,
+                    drawing_mode=draw_mode,
+                    key=st.session_state["image_region_canvas_key"],
+                )
+                selection_box = image_region.selection_box_from_canvas(
+                    canvas.json_data,
+                    (canvas_width, canvas_height),
+                    (image_width, image_height),
+                )
+                if selection_box is None:
+                    st.caption("Draw around the area you want MedGemma to explain.")
+                else:
+                    try:
+                        overlay_png = image_region.create_selection_overlay(
+                            source_bytes,
+                            canvas.image_data,
+                            (canvas_width, canvas_height),
+                        )
+                    except ValueError as error:
+                        st.error(str(error))
+                    else:
+                        st.session_state["image_region_selection_box"] = selection_box
+                        st.session_state["image_region_selection_overlay"] = (
+                            overlay_png
+                        )
+                        st.rerun()
+            st.button(
+                "Close canvas",
+                key="close_canvas",
+                on_click=close_canvas,
+                use_container_width=True,
+                disabled=bool(prompt),
+            )
+
+    with response_column:
+        earlier_turns = canvas_turns
+        with st.container(border=True):
+            st.markdown("#### MedGemma response")
+            if prompt:
+                live_container = st.container()
+                with live_container:
+                    st.markdown(f"**{prompt}**")
+                    live_status = st.status(
+                        "Preparing the selected image and question...",
+                        state="running",
+                        expanded=False,
+                    )
+            elif canvas_turns:
+                index, turn = canvas_turns[-1]
+                earlier_turns = canvas_turns[:-1]
+                render_canvas_turn(turn, f"canvas-latest-{index}")
+            else:
+                st.info("Select an area, then type your question below.")
+
+        if earlier_turns:
+            st.markdown(f"#### Earlier questions ({len(earlier_turns)})")
+            with st.container(height=360):
+                for index, turn in reversed(earlier_turns):
+                    with st.container(border=True):
+                        render_canvas_turn(
+                            turn,
+                            f"canvas-history-{index}",
+                            show_area=True,
+                        )
+
+    return live_container, live_status
+
+
+# A container (not st.empty) keeps the page height stable between reruns,
+# so the browser does not jump back to the top.
+image_workspace_slot = st.container(key="image-workspace")
+
+with st.bottom:
+    (
+        prompt,
+        uploaded_files,
+        canvas_selection_box,
+        canvas_selection_overlay_png,
+        region_selection_enabled,
+    ) = render_composer_shell(chat_enabled)
+
+workspace_response_container = None
+workspace_response_status = None
+if (
+    chat_enabled
+    and region_selection_enabled
+    and st.session_state.canvas_session is not None
+):
+    with image_workspace_slot:
+        (
+            workspace_response_container,
+            workspace_response_status,
+        ) = render_canvas_workspace(st.session_state.canvas_session, prompt)
+
+if st.session_state.pending_medsam2_submission:
     confirm_medsam2_submission()
 
 
@@ -1740,14 +2426,25 @@ if request_medsam2_confirmation or st.session_state.pending_medsam2_submission:
 # ============================================================
 
 if prompt:
-    conversation = st.session_state.conversation
     temp_paths = []
     localization = None
     medsiglip_result = None
     medsam2_result = None
     medsam2_mask_png = None
+    selected_image_region = (
+        st.session_state.pop("pending_image_region", None)
+        or canvas_selection_box
+    )
+    selected_image_region_overlay = (
+        st.session_state.pop("pending_image_region_overlay", None)
+        or canvas_selection_overlay_png
+    )
     path_foundation_result = None
     path_foundation_embedding_json = None
+    for confirmation_model in ("medsiglip", "path_foundation", "grounded"):
+        confirmation_key = f"{confirmation_model}_image_confirmed"
+        if st.session_state.get(confirmation_key, False):
+            st.session_state[f"{confirmation_model}_confirmation_reset"] = True
     if (
         st.session_state.get("biomedparse_enabled", False)
         and st.session_state.get("biomedparse_image_confirmed", False)
@@ -1797,16 +2494,47 @@ if prompt:
             for attachment in attachments
             if Path(attachment["name"]).suffix.lower() in IMAGE_EXTENSIONS
         ]
-        if (
+        if st.session_state.get("image_region_enabled", False) and image_attachments:
+            if len(image_attachments) != 1:
+                raise ValueError("Area selection supports one image per message.")
+            if selected_image_region is None:
+                raise ValueError(
+                    "Draw an area on the canvas before sending, or close the canvas."
+                )
+        selected_image_crop = None
+        if selected_image_region is not None:
+            if len(image_attachments) != 1:
+                raise ValueError("A selected area requires exactly one attached image.")
+            if selected_image_region_overlay is None:
+                selected_image_region_overlay = image_region.draw_region_overlay(
+                    image_attachments[0]["data"],
+                    selected_image_region,
+                    selected_image_region_overlay,
+                )
+            selected_image_crop = image_region.crop_image_region(
+                image_attachments[0]["data"],
+                selected_image_region,
+            )
+
+        biomedparse_active = (
             st.session_state.get("biomedparse_enabled", False)
-            and image_attachments
-        ):
+        )
+        biomedparse_datasets = (
+            load_biomedparse_capabilities()
+            if biomedparse_active and image_attachments
+            else {}
+        )
+        biomedparse_confirmed = st.session_state.get(
+            "biomedparse_image_confirmed",
+            False,
+        )
+        if biomedparse_active and image_attachments:
             if not biomedparse_datasets:
                 raise biomedparse_client.BiomedParseError(
                     "The image-region worker did not report supported image types. "
                     "Start or restart the updated WSL2 worker."
                 )
-            if not st.session_state.get("biomedparse_image_confirmed", False):
+            if not biomedparse_confirmed:
                 raise ValueError(
                     "Confirm that the de-identified image matches the selected "
                     "image type before running experimental analysis."
@@ -1822,17 +2550,19 @@ if prompt:
                 )
             region_prompts = [
                 line.strip()
-                for line in st.session_state[
-                    f"biomedparse_targets_{selected_dataset}"
-                ].splitlines()
+                for line in st.session_state.get(
+                    f"biomedparse_targets_{selected_dataset}",
+                    "",
+                ).splitlines()
                 if line.strip()
             ]
-            with st.spinner("Localizing requested regions on the CPU..."):
-                localization = biomedparse_client.segment_image_regions(
-                    image_attachments[0]["data"],
-                    selected_dataset,
-                    region_prompts,
-                )
+            if region_prompts:
+                with st.spinner("Localizing requested regions on the CPU..."):
+                    localization = biomedparse_client.segment_image_regions(
+                        image_attachments[0]["data"],
+                        selected_dataset,
+                        region_prompts,
+                    )
 
         if (
             st.session_state.get("medsiglip_enabled", False)
@@ -1860,48 +2590,44 @@ if prompt:
                     image_attachments[0]["data"],
                     candidates,
                 )
-            st.session_state["medsiglip_image_confirmed"] = False
 
-        if st.session_state.get("medsam2_enabled", False):
-            if not image_attachments:
-                raise ValueError(
-                    "Attach exactly one image to create a 2D candidate mask."
-                )
-            if not st.session_state.get("medsam2_image_confirmed", False):
+        medsam2_active = st.session_state.get("medsam2_enabled", False)
+        if medsam2_active:
+            if selected_image_region is None:
+                raise ValueError("Mark an area before asking MedSAM2 to outline it.")
+            if not image_attachments or len(image_attachments) != 1:
+                raise ValueError("Area outlining supports exactly one attached image.")
+            approved = st.session_state.pop("medsam2_approved", False)
+            if not (approved or st.session_state.get("medsam2_image_confirmed", False)):
                 raise ValueError(
                     "Confirm that the de-identified image is appropriate before "
-                    "creating a candidate mask."
+                    "creating a candidate outline."
                 )
-            st.session_state["medsam2_image_confirmed"] = False
-            if len(image_attachments) != 1:
-                raise ValueError(
-                    "Candidate-mask creation supports one image per message."
-                )
-            box = medsam2_client.full_image_box(image_attachments[0]["data"])
-            with st.spinner("Creating a 2D candidate mask..."):
+            st.session_state["medsam2_confirmation_reset"] = True
+            with st.spinner("Creating an experimental outline for the selected area..."):
                 medsam2_result = medsam2_client.segment_2d(
                     image_attachments[0]["data"],
-                    box,
+                    selected_image_region,
                 )
-                medsam2_mask_png = medsam2_client.fetch_mask_artifact(
+                mask_png = medsam2_client.fetch_mask_artifact(
                     medsam2_result["result"]["mask_artifact_id"],
                 )
+            medsam2_mask_png = mask_png
 
         if st.session_state.get("path_foundation_enabled", False):
             path_foundation_confirmed = st.session_state.get(
                 "path_foundation_image_confirmed",
                 False,
             )
-            st.session_state["path_foundation_image_confirmed"] = False
             if not image_attachments:
                 raise ValueError(
-                    "Attach exactly one 224 x 224 de-identified H&E patch "
-                    "to extract tissue features."
+                    "Attach one de-identified H&E pathology image to extract "
+                    "tissue features."
                 )
             if not path_foundation_confirmed:
                 raise ValueError(
-                    "Confirm that the attached patch is exact 224 x 224, "
-                    "de-identified, and H&E pathology content."
+                    "Confirm that the attached image is de-identified H&E "
+                    "pathology content and that its center may be cropped."
                 )
             if len(image_attachments) != 1:
                 raise ValueError(
@@ -1943,6 +2669,32 @@ if prompt:
                     f"--- Attached document: {attachment['name']} ---\n{document_text}"
                 )
 
+        if selected_image_region_overlay is not None:
+            with tempfile.NamedTemporaryFile(
+                suffix=".png",
+                delete=False,
+            ) as temp_file:
+                temp_file.write(selected_image_region_overlay)
+                temp_paths.append(temp_file.name)
+            image_contents.append(
+                litert_lm.Content.ImageFile(
+                    absolute_path=str(Path(temp_file.name).resolve())
+                )
+            )
+
+        if selected_image_crop is not None:
+            with tempfile.NamedTemporaryFile(
+                suffix=".png",
+                delete=False,
+            ) as temp_file:
+                temp_file.write(selected_image_crop)
+                temp_paths.append(temp_file.name)
+            image_contents.append(
+                litert_lm.Content.ImageFile(
+                    absolute_path=str(Path(temp_file.name).resolve())
+                )
+            )
+
         if localization is not None:
             with tempfile.NamedTemporaryFile(
                 suffix=".png",
@@ -1958,6 +2710,17 @@ if prompt:
             )
 
         model_prompt = prompt
+        if selected_image_region is not None:
+            model_prompt = (
+                "The user marked an area on the attached image. The first image is "
+                "the full source, the next is the source with the user's mark, and "
+                "the third is a context-padded crop of the selected area. Explain "
+                "what is visible in that area and use the full image for context. "
+                "The selection is user-made, not an AI-detected finding. State "
+                "uncertainty and do not infer details that are not visible.\n\n"
+                "User question: "
+                + prompt
+            )
         if document_context:
             model_prompt += "\n\n" + "\n\n".join(document_context)
         if localization is not None:
@@ -2011,6 +2774,12 @@ if prompt:
                     "and their masks were hidden: "
                     f"{', '.join(rejected_targets)}."
                 )
+        if localization is not None and medsam2_result is not None:
+            model_prompt += (
+                "\n\nUnified Clinical Pipeline Synthesis Context: "
+                "Both text-prompted region localization (BiomedParse) and precision 2D candidate masking (MedSAM2) were executed successfully. "
+                "Synthesize these spatial proposals with your clinical reasoning, explicitly separating unverified spatial observations from clinical interpretation, and maintaining rigorous safety caveats."
+            )
         if medsiglip_result is not None:
             ranked = ", ".join(
                 f"{candidate['rank']}. {candidate['text']} "
@@ -2023,98 +2792,147 @@ if prompt:
                 "\nThese are raw similarity scores, not probabilities or diagnoses."
                 "\nDo not turn the top-ranked candidate into a finding or diagnosis."
             )
-            with st.expander("Description comparison scores", expanded=True):
-                for candidate in medsiglip_result["candidates"]:
-                    st.write(
-                        f"{candidate['rank']}. {candidate['text']}: "
-                        f"{candidate['score']:.6g}"
+        # A follow-up without a new attachment still needs to see the last image.
+        if not attachments and st.session_state.turns:
+            for attachment in attachments_for_turn(st.session_state.turns[-1]):
+                extension = Path(attachment["name"]).suffix.lower()
+                if extension in IMAGE_EXTENSIONS:
+                    with tempfile.NamedTemporaryFile(
+                        suffix=extension,
+                        delete=False,
+                    ) as temp_file:
+                        temp_file.write(attachment["data"])
+                        temp_paths.append(temp_file.name)
+                    image_contents.append(
+                        litert_lm.Content.ImageFile(
+                            absolute_path=str(Path(temp_file.name).resolve())
+                        )
                     )
-                st.caption(
-                    "Experimental raw similarity scores. They are not calibrated "
-                    "probabilities or clinical decisions."
-                )
-        if medsam2_result is not None:
-            result = medsam2_result["result"]
-            with st.expander("Candidate mask", expanded=True):
-                st.image(
-                    medsam2_mask_png,
-                    caption="Unverified candidate mask. Research and education testing only.",
-                )
-                st.download_button(
-                    "Download candidate mask (PNG)",
-                    data=medsam2_mask_png,
-                    file_name=f"candidate-mask-{result['mask_artifact_id']}.png",
-                    mime="image/png",
-                    key=f"medsam2-mask-download-{result['mask_artifact_id']}",
-                )
-                st.caption(
-                    "The full image was used as the prompt area. This candidate "
-                    "mask is separate from MedGemma's answer and is not validated "
-                    "clinical evidence."
-                )
-        if path_foundation_result is not None:
-            result = path_foundation_result["result"]
-            with st.expander("Tissue feature extraction", expanded=True):
-                st.write(f"Dimensions: {result['dimensions']}")
-                st.write(f"Dtype: {result['dtype']}")
-                st.write(f"Artifact ID: {result['embedding_artifact_id']}")
-                st.download_button(
-                    "Download embedding JSON",
-                    data=path_foundation_embedding_json,
-                    file_name=f"tissue-features-{result['embedding_artifact_id']}.json",
-                    mime="application/json",
-                    key=f"path-foundation-download-{result['embedding_artifact_id']}",
-                )
-                st.caption(
-                    "This embedding is separate from MedGemma's answer and has "
-                    "no direct clinical interpretation."
-                )
+
+        grounded_active = (
+            st.session_state.get("grounded_enabled", False)
+            and len(image_attachments) == 1
+            and selected_image_region is None
+            and localization is None
+        )
+        if grounded_active:
+            model_prompt = grounding.build_prompt(model_prompt)
+        else:
+            recap = history_context(st.session_state.turns, selected_image_region)
+            if recap:
+                model_prompt = recap + "\n\n" + model_prompt
+        conversation = fresh_conversation(len(image_contents))
+
         user_content = (
-            litert_lm.Contents.of(model_prompt, *image_contents)
+            litert_lm.Contents.of(*image_contents, model_prompt)
             if image_contents
             else model_prompt
         )
 
-        with st.chat_message("user"):
-            render_user_request(prompt, bool(attachments))
-
-        with st.chat_message("assistant"):
-            if attachments:
-                response_column = render_attachment_review_layout(
-                    attachments,
-                    f"{selected_history_id}-{len(st.session_state.turns)}",
-                    localization,
-                )
-                with response_column:
-                    if image_contents:
-                        spinner_message = "Reviewing the attached image..."
-                    else:
-                        spinner_message = "Reading the attached document..."
-
-                    with st.spinner(spinner_message):
-                        response = st.write_stream(
-                            stream_response(
-                                conversation,
-                                user_content,
-                            )
-                        )
-            else:
-                with st.spinner("Generating response..."):
-                    response = st.write_stream(
-                        stream_response(
-                            conversation,
-                            user_content,
-                        )
-                    )
-
         turn = {
             "prompt": prompt,
-            "response": response,
+            "response": "",
+            "response_status": "streaming",
             "attachments": attachments,
         }
+        if selected_image_region is not None:
+            turn["selected_image_region"] = selected_image_region
+            turn["selected_image_region_overlay_png"] = (
+                selected_image_region_overlay
+            )
         if localization is not None:
             turn["localization"] = localization
+        if medsiglip_result is not None:
+            turn["medsiglip_result"] = medsiglip_result
+        if medsam2_result is not None:
+            turn["medsam2_result"] = medsam2_result
+            turn["medsam2_mask_png"] = medsam2_mask_png
+        if path_foundation_result is not None:
+            turn["path_foundation_result"] = path_foundation_result
+            turn["path_foundation_embedding_json"] = (
+                path_foundation_embedding_json
+            )
         st.session_state.turns.append(turn)
+        turn_index = len(st.session_state.turns) - 1
+
+        if grounded_active:
+            with st.chat_message("user"):
+                render_user_request(prompt, True)
+            with st.chat_message("assistant"):
+                with st.spinner("MedGemma is describing and locating findings..."):
+                    response = "".join(stream_response(conversation, user_content))
+            result = grounding.parse(response)
+            if result is None:
+                logging.warning("No findings could be read from the answer.")
+            else:
+                result["deidentified"] = st.session_state.get(
+                    "grounded_image_confirmed", False
+                )
+                turn["grounded"] = result
+                response = grounding.to_markdown(result)
+        elif workspace_response_container is not None:
+            with workspace_response_container:
+                render_multimodal_results(
+                    medsiglip_result=medsiglip_result,
+                    medsam2_result=medsam2_result,
+                    medsam2_mask_png=medsam2_mask_png,
+                    path_foundation_result=path_foundation_result,
+                    path_foundation_embedding_json=path_foundation_embedding_json,
+                    key_prefix=f"live-{turn_index}",
+                )
+                response = render_streaming_response(
+                    conversation,
+                    user_content,
+                    turn_index,
+                    "MedGemma is analyzing the selected area...",
+                    status=workspace_response_status,
+                )
+        else:
+            with st.chat_message("user"):
+              render_user_request(prompt, bool(attachments))
+
+            with st.chat_message("assistant"):
+                if attachments:
+                    response_column = render_attachment_review_layout(
+                        attachments,
+                        f"{selected_history_id}-{turn_index}",
+                        localization,
+                        medsam2_mask_png,
+                        selected_image_region,
+                        selected_image_region_overlay,
+                    )
+                    with response_column:
+                        render_multimodal_results(
+                            medsiglip_result=medsiglip_result,
+                            medsam2_result=medsam2_result,
+                            medsam2_mask_png=medsam2_mask_png,
+                            path_foundation_result=path_foundation_result,
+                            path_foundation_embedding_json=(
+                                path_foundation_embedding_json
+                            ),
+                            key_prefix=f"{selected_history_id}-{turn_index}",
+                        )
+                        status_label = (
+                            "MedGemma is analyzing the image and drafting an explanation..."
+                            if image_contents
+                            else "MedGemma is reviewing the attached document..."
+                        )
+                        response = render_streaming_response(
+                            conversation,
+                            user_content,
+                            turn_index,
+                            status_label,
+                        )
+                else:
+                    response = render_streaming_response(
+                        conversation,
+                        user_content,
+                        turn_index,
+                        "MedGemma is drafting a response...",
+                    )
+
+        st.session_state.turns[turn_index]["response"] = response
+        st.session_state.turns[turn_index]["response_status"] = "complete"
 
         try:
             history_store.save_conversation(
@@ -2158,15 +2976,28 @@ if prompt:
         logging.warning("Unable to process message attachments: %s", error)
 
     except Exception as error:
-        st.error(
-            "Unable to process this message. Check the attachments, local model, "
-            "and GPU, then try again."
-        )
+        if "RESOURCE_EXHAUSTED" in str(error):
+            st.error(
+                "This message is too large for the model. Use a shorter "
+                "document or question, or fewer images."
+            )
+        else:
+            st.error(
+              "Unable to process this message. Check the attachments, local model, "
+              "and GPU, then try again."
+          )
         with st.expander("Technical details"):
             st.code(f"{type(error).__name__}: {error}")
         logging.exception("Inference failed")
 
     finally:
+        turns = st.session_state.turns
+        if (
+            turns
+            and turns[-1].get("response_status") == "streaming"
+            and not turns[-1]["response"]
+        ):
+            turns.pop()
         for temp_path in temp_paths:
             if os.path.exists(temp_path):
                 os.remove(temp_path)

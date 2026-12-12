@@ -135,8 +135,9 @@ The common envelope is shared; `result` remains task-specific:
 - **MedSAM2:** segmentation metadata, image/volume dimensions, spatial
   metadata status, prompt/input description, and artifact references for masks
   and previews. Preserve the source geometry where the format supports it.
-- **Path Foundation:** 384-dimensional embedding metadata, exact 224 x 224 H&E
-  patch preprocessing, dtype, and a bounded artifact reference. No downstream
+- **Path Foundation:** 384-dimensional embedding metadata, dtype, and a bounded
+  artifact reference. The UI applies EXIF orientation, center-crops H&E images
+  to a square, and resizes to the worker's exact 224 x 224 input. No downstream
   classifier or diagnosis is enabled.
 
 Do not place large embeddings or masks inline in chat history. Store outputs in

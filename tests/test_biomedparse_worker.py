@@ -1,11 +1,17 @@
 import io
+import json
+import threading
 import unittest
+from http.server import HTTPServer
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
+from urllib.error import HTTPError
+from urllib.request import urlopen
 
 import numpy as np
 from PIL import Image
 
+import biomedparse_client
 import biomedparse_worker
 
 
@@ -17,6 +23,63 @@ def png_image_bytes():
 
 
 class BiomedParseWorkerTests(unittest.TestCase):
+    def test_classifies_gated_model_access_error_without_leaking_details(self):
+        message = biomedparse_worker._startup_error_message(
+            "401 Unauthorized for https://huggingface.co/microsoft/BiomedParse"
+        )
+
+        self.assertIn("approved gated-model access", message)
+        self.assertIn("Hugging Face CLI", message)
+        self.assertNotIn("https://huggingface.co", message)
+
+    def test_unavailable_worker_serves_clear_auth_error(self):
+        handler = biomedparse_worker.BiomedParseHandler
+        previous_state = (
+            handler.model,
+            handler.torch,
+            handler.device,
+            handler.supported_datasets,
+            handler.target_distributions,
+            handler.startup_error,
+        )
+        handler.model = None
+        handler.torch = None
+        handler.device = None
+        handler.supported_datasets = {}
+        handler.target_distributions = {}
+        handler.startup_error = biomedparse_worker._startup_error_message(
+            RuntimeError("401 Unauthorized")
+        )
+        server = HTTPServer(("127.0.0.1", 0), handler)
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        service_url = f"http://127.0.0.1:{server.server_port}"
+        try:
+            with self.assertRaisesRegex(
+                biomedparse_client.BiomedParseError,
+                "Hugging Face CLI",
+            ):
+                biomedparse_client.get_capabilities(service_url, timeout=1)
+
+            with self.assertRaises(HTTPError) as error:
+                urlopen(f"{service_url}/health", timeout=1)
+            self.assertEqual(error.exception.code, 503)
+            response = json.loads(error.exception.read().decode("utf-8"))
+            self.assertEqual(response["status"], "unavailable")
+            self.assertIn("Hugging Face CLI", response["error"])
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+            (
+                handler.model,
+                handler.torch,
+                handler.device,
+                handler.supported_datasets,
+                handler.target_distributions,
+                handler.startup_error,
+            ) = previous_state
+
     def test_cpu_torch_shim_routes_cuda_helpers_to_cpu(self):
         class FakeTensor:
             def to(self, device):

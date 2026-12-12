@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <style>
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        color: #eef1f7;
+        background: transparent;
+        font: 14px "Segoe UI", sans-serif;
+      }
+      .toolbar {
+        display: flex;
+        gap: 8px;
+        padding: 4px 0 8px;
+      }
+      button {
+        border: 1px solid rgba(255,255,255,.18);
+        border-radius: 6px;
+        padding: 6px 12px;
+        color: #eef1f7;
+        background: #171d27;
+        font: inherit;
+        cursor: pointer;
+      }
+      button:hover { border-color: #ffbe2d; }
+      button:focus-visible {
+        outline: 2px solid #ffbe2d;
+        outline-offset: 2px;
+      }
+      .canvas-wrap { width: 100%; }
+      canvas {
+        display: block;
+        width: 100%;
+        height: auto;
+        border: 1px solid rgba(255,255,255,.16);
+        border-radius: 4px;
+        cursor: crosshair;
+        touch-action: none;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="toolbar">
+      <button id="undo" type="button" aria-label="Undo the last mark">Undo</button>
+      <button id="clear" type="button" aria-label="Clear all marks">Clear</button>
+    </div>
+    <div class="canvas-wrap">
+      <canvas id="canvas"></canvas>
+    </div>
+    <script>
+      const canvas = document.getElementById("canvas");
+      const context = canvas.getContext("2d");
+      const marks = document.createElement("canvas");
+      const markContext = marks.getContext("2d");
+      const undoButton = document.getElementById("undo");
+      const clearButton = document.getElementById("clear");
+      let background = new Image();
+      let objects = [];
+      let current = null;
+      let mode = "rect";
+      let initializedKey = null;
+
+      function notifyHeight(height) {
+        window.parent.postMessage({
+          isStreamlitMessage: true,
+          type: "streamlit:setFrameHeight",
+          height: height + 42
+        }, "*");
+      }
+
+      function redraw() {
+        context.clearRect(0, 0, canvas.width, canvas.height);
+        context.drawImage(background, 0, 0, canvas.width, canvas.height);
+        markContext.clearRect(0, 0, marks.width, marks.height);
+        for (const mark of objects) drawMark(markContext, mark);
+        if (current) drawMark(markContext, current);
+        context.drawImage(marks, 0, 0);
+      }
+
+      function drawMark(target, mark) {
+        target.save();
+        target.strokeStyle = "#ffbe2d";
+        target.fillStyle = "rgba(255, 190, 45, 0.18)";
+        target.lineWidth = mark.strokeWidth || 3;
+        target.lineCap = "round";
+        target.lineJoin = "round";
+        if (mark.type === "rect") {
+          target.fillRect(mark.left, mark.top, mark.width, mark.height);
+          target.strokeRect(mark.left, mark.top, mark.width, mark.height);
+        } else if (mark.points && mark.points.length) {
+          target.beginPath();
+          target.moveTo(mark.points[0][0], mark.points[0][1]);
+          for (let index = 1; index < mark.points.length; index += 1) {
+            target.lineTo(mark.points[index][0], mark.points[index][1]);
+          }
+          target.stroke();
+        }
+        target.restore();
+      }
+
+      function normalizedMark(mark) {
+        if (mark.type === "rect") {
+          return {
+            type: "rect",
+            left: mark.left,
+            top: mark.top,
+            width: mark.width,
+            height: mark.height,
+            scaleX: 1,
+            scaleY: 1,
+            angle: 0
+          };
+        }
+        const xs = mark.points.map(point => point[0]);
+        const ys = mark.points.map(point => point[1]);
+        const left = Math.min(...xs);
+        const top = Math.min(...ys);
+        return {
+          type: "path",
+          left,
+          top,
+          width: Math.max(...xs) - left,
+          height: Math.max(...ys) - top,
+          scaleX: 1,
+          scaleY: 1,
+          strokeWidth: mark.strokeWidth
+        };
+      }
+
+      function sendValue() {
+        const data = marks.toDataURL("image/png");
+        window.parent.postMessage({
+          isStreamlitMessage: true,
+          type: "streamlit:setComponentValue",
+          value: {
+            json_data: { objects: objects.map(normalizedMark) },
+            image_data: data
+          }
+        }, "*");
+      }
+
+      function position(event) {
+        const rect = canvas.getBoundingClientRect();
+        return {
+          x: (event.clientX - rect.left) * canvas.width / rect.width,
+          y: (event.clientY - rect.top) * canvas.height / rect.height
+        };
+      }
+
+      canvas.addEventListener("pointerdown", event => {
+        event.preventDefault();
+        canvas.setPointerCapture(event.pointerId);
+        const point = position(event);
+        current = mode === "rect"
+          ? {
+              type: "rect",
+              left: point.x,
+              top: point.y,
+              startX: point.x,
+              startY: point.y,
+              width: 0,
+              height: 0,
+              strokeWidth: 3
+            }
+          : { type: "path", points: [[point.x, point.y]], strokeWidth: 5 };
+        redraw();
+      });
+
+      canvas.addEventListener("pointermove", event => {
+        if (!current) return;
+        event.preventDefault();
+        const point = position(event);
+        if (current.type === "rect") {
+          const startX = current.startX;
+          const startY = current.startY;
+          current.left = Math.min(startX, point.x);
+          current.top = Math.min(startY, point.y);
+          current.width = Math.abs(point.x - startX);
+          current.height = Math.abs(point.y - startY);
+        } else {
+          current.points.push([point.x, point.y]);
+        }
+        redraw();
+      });
+
+      function finishMark() {
+        if (!current) return;
+        const mark = current;
+        current = null;
+        if (
+          (mark.type === "rect" && mark.width >= 2 && mark.height >= 2) ||
+          (mark.type === "path" && mark.points.length > 0)
+        ) {
+          objects.push(mark);
+          redraw();
+          sendValue();
+        } else {
+          redraw();
+        }
+      }
+
+      canvas.addEventListener("pointerup", finishMark);
+      canvas.addEventListener("pointercancel", finishMark);
+      undoButton.addEventListener("click", () => {
+        objects.pop();
+        redraw();
+        sendValue();
+      });
+      clearButton.addEventListener("click", () => {
+        objects = [];
+        redraw();
+        sendValue();
+      });
+
+      window.addEventListener("message", event => {
+        const message = event.data;
+        if (!message || message.type !== "streamlit:render") return;
+        const args = message.args;
+        mode = args.drawing_mode;
+        const componentKey = args.component_key;
+        if (initializedKey !== componentKey) {
+          initializedKey = componentKey;
+          objects = [];
+          current = null;
+          canvas.width = args.canvas_width;
+          canvas.height = args.canvas_height;
+          marks.width = args.canvas_width;
+          marks.height = args.canvas_height;
+          background = new Image();
+          background.onload = redraw;
+          background.src = args.background_image;
+        } else {
+          redraw();
+        }
+        notifyHeight(canvas.height);
+      });
+
+      window.parent.postMessage({
+        isStreamlitMessage: true,
+        type: "streamlit:componentReady",
+        apiVersion: 1
+      }, "*");
+    </script>
+  </body>
+</html>

@@ -169,6 +169,20 @@ def _load_model():
     return model, torch, opt["device"], supported_datasets, target_distributions
 
 
+def _startup_error_message(error):
+    detail = str(error).casefold()
+    if any(
+        marker in detail
+        for marker in ("401", "403", "unauthorized", "gatedrepoerror")
+    ):
+        return (
+            "Hugging Face access to microsoft/BiomedParse is required. Confirm "
+            "the account has approved gated-model access, log in with the "
+            "Hugging Face CLI in the local Docker cache, and recreate the worker."
+        )
+    return "BiomedParse could not load. Check the worker logs for details."
+
+
 def _predict_masks(model, torch, device, image, targets):
     import numpy as np
     import torch.nn.functional as functional
@@ -472,12 +486,26 @@ class BiomedParseHandler(BaseHTTPRequestHandler):
     device = None
     supported_datasets = {}
     target_distributions = {}
+    startup_error = None
 
     def log_message(self, format_string, *args):
         logging.info("BiomedParse request: %s", format_string % args)
 
     def do_GET(self):
         if self.path == "/v1/capabilities":
+            if self.model is None:
+                _send_json(
+                    self,
+                    503,
+                    {
+                        "version": "BiomedParse v1",
+                        "status": "unavailable",
+                        "datasets": {},
+                        "error": self.startup_error
+                        or "BiomedParse is unavailable; check worker logs.",
+                    },
+                )
+                return
             _send_json(
                 self,
                 200,
@@ -490,20 +518,35 @@ class BiomedParseHandler(BaseHTTPRequestHandler):
         if self.path != "/health":
             _send_json(self, 404, {"error": "Not found."})
             return
+        ready = self.model is not None
         _send_json(
             self,
-            200,
+            200 if ready else 503,
             {
-                "status": "ready",
+                "status": "ready" if ready else "unavailable",
                 "device": "cpu",
                 "version": "BiomedParse v1",
                 "dataset_count": len(self.supported_datasets),
+                "error": None
+                if ready
+                else self.startup_error
+                or "BiomedParse is unavailable; check worker logs.",
             },
         )
 
     def do_POST(self):
         if self.path != "/v1/segment-regions":
             _send_json(self, 404, {"error": "Not found."})
+            return
+        if self.model is None:
+            _send_json(
+                self,
+                503,
+                {
+                    "error": self.startup_error
+                    or "BiomedParse is unavailable; check worker logs.",
+                },
+            )
             return
 
         content_length = self.headers.get("Content-Length")
@@ -566,7 +609,20 @@ def main():
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(message)s",
     )
-    model, torch, device, supported_datasets, target_distributions = _load_model()
+    try:
+        model, torch, device, supported_datasets, target_distributions = _load_model()
+        BiomedParseHandler.startup_error = None
+    except Exception as error:
+        logging.exception("BiomedParse model startup failed")
+        model, torch, device, supported_datasets, target_distributions = (
+            None,
+            None,
+            None,
+            {},
+            {},
+        )
+        BiomedParseHandler.startup_error = _startup_error_message(error)
+
     BiomedParseHandler.model = model
     BiomedParseHandler.torch = torch
     BiomedParseHandler.device = device

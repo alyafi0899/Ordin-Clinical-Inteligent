@@ -14,13 +14,11 @@ services:
       CUDA_VISIBLE_DEVICES: ""
       HF_HOME: /data/huggingface
       HUGGINGFACE_HUB_CACHE: /data/huggingface/hub
-      HF_TOKEN: ${HF_TOKEN:-}
-      HUGGING_FACE_HUB_TOKEN: ${HF_TOKEN:-}
     volumes:
       - ./biomedparse_worker.py:/app/biomedparse_worker.py:ro
       - biomedparse-pretrained:/opt/BiomedParse/pretrained
       - biomedparse-huggingface:/data/huggingface
-    restart: unless-stopped
+    restart: "no"
     init: true
     healthcheck:
       test:
@@ -75,8 +73,8 @@ services:
     environment:
       ORDIN_MEDSIGLIP_PORT: "8781"
       MEDSIGLIP_CHECKPOINT_PATH: /data/checkpoints/medsiglip
-      MEDSIGLIP_CHECKPOINT_REVISION: ${MEDSIGLIP_CHECKPOINT_REVISION:-not-provisioned}
-      MEDSIGLIP_DEVICE: ${MEDSIGLIP_DEVICE:-cuda}
+      MEDSIGLIP_CHECKPOINT_REVISION: ${MEDSIGLIP_CHECKPOINT_REVISION:-9cea28a1a1195f665105faa6e8544c112fd960a4}
+      MEDSIGLIP_DEVICE: ${MEDSIGLIP_DEVICE:-cpu}
       HF_HOME: /data/cache/medsiglip
       HUGGINGFACE_HUB_CACHE: /data/cache/medsiglip/hub
       HF_TOKEN: ${HF_TOKEN:-}
@@ -87,9 +85,8 @@ services:
     tmpfs:
       - /tmp
     read_only: true
-    restart: "no"
+    restart: unless-stopped
     init: true
-    gpus: all
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8781/health', timeout=8)"]
       interval: 30s
@@ -97,6 +94,14 @@ services:
       retries: 3
       start_period: 2m
     stop_grace_period: 30s
+
+  medsiglip-gpu:
+    extends:
+      service: medsiglip
+    profiles: ["medsiglip-gpu"]
+    environment:
+      MEDSIGLIP_DEVICE: cuda
+    gpus: all
 
   medsam2-mock:
     profiles: ["medsam2-mock"]
@@ -141,8 +146,8 @@ services:
       ORDIN_MEDSAM2_PORT: "8782"
       MEDSAM2_CHECKPOINT_PATH: /data/checkpoints/medsam2/MedSAM2_latest.pt
       MEDSAM2_CHECKPOINT_REVISION: ${MEDSAM2_CHECKPOINT_REVISION:-e4a6f35edd7e091619cbc0750f462f1574e23955}
-      MEDSAM2_DEVICE: ${MEDSAM2_DEVICE:-cuda}
-      MEDSAM2_2D_ENABLED: ${MEDSAM2_2D_ENABLED:-false}
+      MEDSAM2_DEVICE: ${MEDSAM2_DEVICE:-cpu}
+      MEDSAM2_2D_ENABLED: ${MEDSAM2_2D_ENABLED:-true}
       MEDSAM2_ARTIFACT_ROOT: /data/artifacts
       HF_HOME: /data/cache/medsam2
       HUGGINGFACE_HUB_CACHE: /data/cache/medsam2/hub
@@ -153,9 +158,8 @@ services:
     tmpfs:
       - /tmp
     read_only: true
-    restart: "no"
+    restart: unless-stopped
     init: true
-    gpus: all
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8782/health', timeout=8)"]
       interval: 30s
@@ -163,6 +167,14 @@ services:
       retries: 3
       start_period: 2m
     stop_grace_period: 30s
+
+  medsam2-gpu:
+    extends:
+      service: medsam2
+    profiles: ["medsam2-gpu"]
+    environment:
+      MEDSAM2_DEVICE: cuda
+    gpus: all
 
   path-foundation:
     profiles: ["path-foundation"]
@@ -190,7 +202,7 @@ services:
     tmpfs:
       - /tmp
     read_only: true
-    restart: "no"
+    restart: unless-stopped
     init: true
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8785/health', timeout=8)"]

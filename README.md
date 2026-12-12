@@ -439,32 +439,31 @@ Do not use `down --volumes` unless deleting every project volume is intended.
 ## Real model workers
 
 ```powershell
-$env:MEDSIGLIP_CHECKPOINT_REVISION = "9cea28a1a1195f665105faa6e8544c112fd960a4"
-$env:MEDSIGLIP_DEVICE = "cuda"
 docker compose --profile medsiglip up -d medsiglip
 ```
 
 MedSigLIP runs `image_text_similarity` from a host-staged checkpoint and does
-not download weights at startup. The checkpoint revision and SHA-256 are
-recorded in [MEDSIGLIP_SETUP.md](./MEDSIGLIP_SETUP.md). On this host, a
-three-candidate synthetic-image CUDA smoke test succeeded. Scores are raw
-similarities, not probabilities or diagnoses.
+not download weights at startup. Its CPU profile is the default to preserve
+GPU memory for MedGemma. The separate `medsiglip-gpu` profile is opt-in and
+uses the same loopback port; stop the CPU worker before starting it. CPU
+inference took about 20 seconds for a small synthetic two-candidate comparison
+in one run. The checkpoint revision and SHA-256 are recorded in
+[MEDSIGLIP_SETUP.md](./MEDSIGLIP_SETUP.md). Scores are raw similarities, not
+probabilities or diagnoses.
 
 The MedSAM2 2D mask action uses one image and supplies a box spanning the full
 image automatically; users do not enter pixel coordinates. The worker contract
 remains one 2D box prompt:
 
 ```powershell
-$env:MEDSAM2_CHECKPOINT_REVISION = "e4a6f35edd7e091619cbc0750f462f1574e23955"
-$env:MEDSAM2_2D_ENABLED = "true"
-$env:MEDSAM2_DEVICE = "cuda"
 docker compose --profile medsam2 up -d medsam2
 ```
 
-The worker does not download weights at startup. A synthetic 2D smoke test
-returned a mask artifact at the input dimensions. The weights are restricted
-to research and education; do not use them for clinical decisions or patient
-care. 3D and video remain disabled. See
+The CPU profile and 2D action are enabled by default; the worker does not
+download weights at startup. The separate `medsam2-gpu` profile is opt-in and
+uses the same loopback port. A small synthetic CPU smoke test returned a mask
+artifact. The weights are restricted to research and education; do not use
+them for clinical decisions or patient care. 3D and video remain disabled. See
 [MEDSAM2_SETUP.md](./MEDSAM2_SETUP.md).
 
 Path Foundation is available as a separate embedding-only Docker worker:
@@ -473,17 +472,19 @@ Path Foundation is available as a separate embedding-only Docker worker:
 docker compose --profile path-foundation up -d path-foundation
 ```
 
-It accepts only exact 224 x 224 H&E pathology patches and returns a bounded
-384-dimensional embedding artifact. The current worker is healthy on CPU with
-checkpoint revision `b50f2be6f055ea6ea8719f467ab44b38f37e2142`. It does not
-create tissue diagnoses or downstream classifiers.
+The UI center-crops one de-identified H&E pathology image to a square and
+resizes it to 224 x 224 before sending it to the worker; image edges may be
+excluded. The worker returns a bounded 384-dimensional embedding artifact.
+The current worker is healthy on CPU with checkpoint revision
+`b50f2be6f055ea6ea8719f467ab44b38f37e2142`. It does not create tissue
+diagnoses or downstream classifiers.
 
-All three real worker endpoints were verified healthy on this host. MedSigLIP
-and MedSAM2 use the RTX 4060 Laptop GPU; Path Foundation uses CPU. The GPU
-workers were smoke-tested sequentially and used about 4.3 GiB together after
-loading. This is a point-in-time measurement, not a VRAM quota or capacity
-guarantee. Health and synthetic smoke tests do not establish model accuracy,
-clinical validity, or suitability for patient care. See the
+MedSigLIP, MedSAM2, and Path Foundation passed health and synthetic CPU smoke
+tests on this host. MedSigLIP's optional CUDA profile also passed a smoke test,
+but running it with MedGemma left about 171 MiB of the observed GPU memory
+free, so CPU operation is the default. Path Foundation uses CPU. Health and
+synthetic smoke tests do not establish model accuracy, clinical validity, or
+suitability for patient care. See the
 [multimodal model integration blueprint](./docs/multimodal-ai/README.md).
 
 This encryption does not replace device access controls or clinical privacy

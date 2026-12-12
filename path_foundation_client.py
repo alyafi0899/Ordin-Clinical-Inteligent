@@ -1,9 +1,11 @@
+import io
 import math
 import json
 import os
 import re
 import urllib.error
 import urllib.request
+import warnings
 from urllib.parse import urlsplit
 
 
@@ -14,6 +16,8 @@ DEFAULT_SERVICE_URL = os.environ.get(
 MAX_REQUEST_BYTES = 20 * 1024 * 1024
 MAX_RESPONSE_BYTES = 48 * 1024 * 1024
 PATCH_SIZE = 224
+MAX_IMAGE_SIDE = 8192
+MAX_IMAGE_PIXELS = 16_000_000
 EMBEDDING_DIMENSIONS = 384
 ARTIFACT_ID_PATTERN = re.compile(r"[A-Fa-f0-9]{32}\Z")
 
@@ -50,12 +54,49 @@ def _validate_loopback_url(service_url):
         )
 
 
-def embed_patch(image_data, service_url=DEFAULT_SERVICE_URL, timeout=60):
+def prepare_patch(image_data):
     if not isinstance(image_data, bytes) or not image_data:
-        raise PathFoundationError("Select a readable H&E pathology patch first.")
+        raise PathFoundationError("Select a readable H&E pathology image first.")
     if len(image_data) > MAX_REQUEST_BYTES:
-        raise PathFoundationError("The pathology patch exceeds the 20 MB limit.")
+        raise PathFoundationError("The pathology image exceeds the 20 MB limit.")
+
+    from PIL import Image, ImageOps
+
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            with Image.open(io.BytesIO(image_data)) as image:
+                if image.format not in {"JPEG", "PNG", "WEBP"}:
+                    raise PathFoundationError("Use PNG, JPEG, or WebP images.")
+                if (
+                    image.width > MAX_IMAGE_SIDE
+                    or image.height > MAX_IMAGE_SIDE
+                    or image.width * image.height > MAX_IMAGE_PIXELS
+                ):
+                    raise PathFoundationError(
+                        "The pathology image exceeds the 8192 px side or 16 megapixel limit."
+                    )
+                image.load()
+                oriented = ImageOps.exif_transpose(image).convert("RGB")
+                patch = ImageOps.fit(
+                    oriented,
+                    (PATCH_SIZE, PATCH_SIZE),
+                    method=Image.Resampling.LANCZOS,
+                )
+                output = io.BytesIO()
+                patch.save(output, format="PNG")
+                return output.getvalue()
+    except (Image.DecompressionBombError, Image.DecompressionBombWarning) as error:
+        raise PathFoundationError(
+            "The pathology image exceeds the supported pixel limit."
+        ) from error
+    except OSError as error:
+        raise PathFoundationError("The uploaded file is not a readable image.") from error
+
+
+def embed_patch(image_data, service_url=DEFAULT_SERVICE_URL, timeout=60):
     _validate_loopback_url(service_url)
+    image_data = prepare_patch(image_data)
 
     import base64
 

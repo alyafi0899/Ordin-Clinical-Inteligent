@@ -169,6 +169,23 @@ def _serialize_turns(turns: List[Dict]) -> bytes:
             "response": turn["response"],
             "attachments": stored_attachments,
         }
+        for field in (
+            "medsiglip_result",
+            "medsam2_result",
+            "path_foundation_result",
+            "selected_image_region",
+            "response_status",
+        ):
+            if field in turn:
+                stored_turn[field] = turn[field]
+        for field in (
+            "medsam2_mask_png",
+            "path_foundation_embedding_json",
+            "selected_image_region_overlay_png",
+        ):
+            if field in turn:
+                stored_turn[field] = base64.b64encode(turn[field]).decode("ascii")
+
         localization = turn.get("localization")
         if localization is not None:
             stored_localization = {
@@ -249,6 +266,23 @@ def _deserialize_turns(payload: bytes) -> List[Dict]:
             "response": turn["response"],
             "attachments": attachments,
         }
+        for field in (
+            "medsiglip_result",
+            "medsam2_result",
+            "path_foundation_result",
+            "selected_image_region",
+            "response_status",
+        ):
+            if field in turn:
+                decoded_turn[field] = turn[field]
+        for field in (
+            "medsam2_mask_png",
+            "path_foundation_embedding_json",
+            "selected_image_region_overlay_png",
+        ):
+            if field in turn:
+                decoded_turn[field] = base64.b64decode(turn[field], validate=True)
+
         localization = turn.get("localization")
         if localization is not None:
             decoded_localization = {

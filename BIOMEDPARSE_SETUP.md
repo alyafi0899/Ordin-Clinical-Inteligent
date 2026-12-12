@@ -43,8 +43,8 @@ adjust `BIOMEDPARSE_CPU_THREADS` in `compose.yaml` to suit the host.
 Open PowerShell in the cloned Ordin repository:
 
 ```powershell
-docker compose build biomedparse
-docker compose up -d biomedparse
+docker compose --profile biomedparse build biomedparse
+docker compose --profile biomedparse up -d biomedparse
 docker compose logs -f biomedparse
 ```
 
@@ -53,18 +53,26 @@ The first container start downloads model assets if they are not already
 cached. Keep the log command open until the worker reports that it is listening
 and its health check becomes healthy.
 
-If Hugging Face requires authenticated access, set the token only in the
-current PowerShell session before starting the service:
+If Hugging Face requires authenticated access, log in through the worker's
+interactive CLI. This stores the token in the persistent local
+`biomedparse-huggingface` volume rather than in Compose environment settings:
 
 ```powershell
-$env:HF_TOKEN = Read-Host "Hugging Face token"
-docker compose up -d biomedparse
-Remove-Item Env:HF_TOKEN
+docker compose --profile biomedparse run --rm --no-deps --entrypoint huggingface-cli biomedparse login
+docker compose --profile biomedparse up -d --force-recreate biomedparse
 ```
 
-Do not put a token in `compose.yaml`, source code, a committed `.env` file, or
-terminal recordings. If the checkpoint is accessible without authentication,
-omit this step.
+The Compose configuration leaves Hugging Face token variables unset so the
+client can read the cached token from `HF_HOME`. Previously, an empty
+`HUGGING_FACE_HUB_TOKEN` environment value could override that token file and
+cause an avoidable 401. Never paste a token into chat, source code, or a
+committed `.env` file. Revoke any credential that has been disclosed.
+
+If authentication or gated-model access is rejected, the worker stays running
+but reports `status: unavailable`; it does not pretend the model is ready or
+exit with a dropped connection. Confirm the Hugging Face account has approved
+access to `microsoft/BiomedParse` and that the locally cached token belongs to
+that account, then recreate the worker using the command above.
 
 Check the worker:
 
@@ -98,13 +106,13 @@ unverified candidates, not clinical evidence.
 Stop the service while keeping its cached model data:
 
 ```powershell
-docker compose down
+docker compose stop biomedparse
 ```
 
 Rebuild after changing the worker or Docker configuration:
 
 ```powershell
-docker compose up -d --build biomedparse
+docker compose --profile biomedparse up -d --build --force-recreate biomedparse
 ```
 
 To delete the model checkpoint and Hugging Face cache as well as stop the
@@ -122,7 +130,9 @@ This removes this Compose project's model and Hugging Face cache volumes.
   containers enabled and that the host can access GitHub and Python package
   indexes.
 - **Hugging Face returns 401/403:** Review the model's access terms, request
-  access if required, and retry with `HF_TOKEN` set for the Compose command.
+  access if required, run the interactive login command above, and recreate
+  the worker. Check `/health` and `/v1/capabilities` for the actionable
+  unavailable status.
 - **Worker is unhealthy or still starting:** Run
   `docker compose logs --tail 200 biomedparse`; initial model setup may take
   several minutes and require additional disk space.

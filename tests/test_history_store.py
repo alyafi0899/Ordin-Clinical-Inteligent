@@ -35,6 +35,35 @@ class HistoryStoreTests(unittest.TestCase):
                 "prompt": "Follow-up",
                 "response": "Another response",
                 "attachments": [],
+                "medsiglip_result": {
+                    "score_semantics": "raw_similarity_not_probability",
+                    "candidates": [
+                        {"rank": 1, "text": "a blue square", "score": 0.7},
+                    ],
+                },
+                "medsam2_result": {
+                    "result": {
+                        "mask_artifact_id": "a" * 32,
+                        "dimensions": {"width": 224, "height": 224},
+                    },
+                },
+                "medsam2_mask_png": b"\x89PNG\r\n\x1a\nmask",
+                "path_foundation_result": {
+                    "result": {
+                        "dimensions": 384,
+                        "dtype": "float32",
+                        "embedding_artifact_id": "b" * 32,
+                    },
+                },
+                "path_foundation_embedding_json": b'{"embedding":[0.1]}',
+                "response_status": "complete",
+                "selected_image_region": {
+                    "x1": 10.0,
+                    "y1": 20.0,
+                    "x2": 30.0,
+                    "y2": 40.0,
+                },
+                "selected_image_region_overlay_png": b"\x89PNG\r\n\x1a\nselected area",
                 "localization": {
                     "model": "BiomedParse v1",
                     "dataset": "X-Ray-Chest",

@@ -5,8 +5,8 @@ its raw similarity scores are not probabilities or disease findings.
 
 The repository includes a real MedSigLIP worker profile and a separate
 phase-1 mock profile. Neither profile downloads model weights during image
-build or container startup. The real worker refuses to start inference unless
-an exact local checkpoint revision is configured.
+build or container startup. The real worker uses the pinned checkpoint
+revision by default and requires the staged local checkpoint.
 
 ## Prerequisites
 
@@ -46,28 +46,29 @@ Check a staged copy with:
 Get-FileHash "data\models\medsiglip\model.safetensors" -Algorithm SHA256
 ```
 
-Set the exact reviewed checkpoint revision when starting the service:
+The default `medsiglip` profile runs on CPU to leave GPU memory available for
+MedGemma:
 
 ```powershell
-$env:MEDSIGLIP_CHECKPOINT_REVISION = "9cea28a1a1195f665105faa6e8544c112fd960a4"
-$env:MEDSIGLIP_DEVICE = "cuda"
-docker compose --profile medsiglip up -d --build medsiglip
-```
-
-CPU-only operation requires an explicit override:
-
-```powershell
-$env:MEDSIGLIP_DEVICE = "cpu"
 docker compose --profile medsiglip up -d medsiglip
 ```
 
-The worker does not silently fall back from CUDA to CPU. If CUDA is selected
-and unavailable, or if the checkpoint is missing, the worker reports
-`unavailable`.
+For an explicitly GPU-accelerated run, stop the CPU service first, then use
+the separate GPU profile. Both profiles publish port 8781, so do not run them
+at the same time:
 
-Do not claim GPU support until Docker Desktop and WSL2/NVIDIA passthrough are
-verified on the target machine. Do not assume Docker solves VRAM, RAM, or disk
-capacity limits.
+```powershell
+docker compose stop medsiglip
+docker compose --profile medsiglip-gpu up -d medsiglip-gpu
+```
+
+The GPU profile selects CUDA explicitly and does not silently fall back to
+CPU. The CPU profile selects CPU explicitly. If the checkpoint is missing,
+the worker reports `unavailable`.
+
+On this host, CPU inference for two candidates on a small synthetic image
+completed in about 20 seconds. This is one timing sample, not a benchmark or
+quality evaluation. Docker does not provide a VRAM quota.
 
 ## Check readiness
 
@@ -80,9 +81,11 @@ The service publishes only to `127.0.0.1`. It has one task:
 `image_text_similarity`. It accepts PNG, JPEG, or WebP, with bounded dimensions
 and no more than 32 candidate strings.
 
-On this host, the real CUDA worker loaded the pinned checkpoint and returned
-ranked raw scores for a three-candidate synthetic-image smoke test. This verifies
-the local inference path only; it is not an accuracy or clinical evaluation.
+On this host, both the CUDA profile and CPU profile loaded the pinned
+checkpoint and returned ranked raw scores for synthetic-image smoke tests.
+The GPU profile uses substantial VRAM alongside MedGemma; prefer the CPU
+profile for normal use on this 8 GB GPU. These checks do not establish accuracy
+or clinical suitability.
 
 ## UI use
 
@@ -101,8 +104,8 @@ diagnoses or calibrated probabilities.
 ## Stop and cleanup
 
 ```powershell
-docker compose stop medsiglip
-docker compose rm -f medsiglip
+docker compose stop medsiglip medsiglip-gpu
+docker compose rm -f medsiglip medsiglip-gpu
 ```
 
 To remove the persistent MedSigLIP checkpoint and cache volumes:

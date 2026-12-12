@@ -1,7 +1,7 @@
 # Path Foundation Docker Worker
 
-Path Foundation produces 384-dimensional embeddings for exact 224 x 224 H&E
-whole-slide-image patches. It does not perform diagnosis or expose a downstream
+Path Foundation produces 384-dimensional embeddings from a 224 x 224 H&E
+whole-slide-image patch. It does not perform diagnosis or expose a downstream
 classifier.
 
 ## Source and prerequisites
@@ -64,10 +64,17 @@ $env:ORDIN_PATH_FOUNDATION_URL = "http://127.0.0.1:8785"
 python -m streamlit run app.py
 ```
 
-Attach one exact 224 x 224 de-identified H&E patch, confirm the patch dimensions,
-and enable the Path Foundation embedding control. The resulting 384-value
-embedding is available as a JSON download using its opaque artifact ID. It is
-separate from MedGemma's response and is not interpreted as a diagnosis.
+Attach one de-identified H&E pathology image and enable the Path Foundation
+embedding control. Ordin applies EXIF orientation, center-crops the image to a
+square, and resizes that crop to 224 x 224 with Lanczos interpolation before
+sending it to the worker. If the image is not square, content near its edges
+may be excluded; small images are upscaled and do not gain detail. This is a
+fixed input transform, not magnification-aware patch extraction. Confirm that
+the image is suitable for this transform before submitting.
+
+The resulting 384-value embedding is available as a JSON download using its
+opaque artifact ID. It is separate from MedGemma's response and is not
+interpreted as a diagnosis.
 
 ## Safety
 

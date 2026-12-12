@@ -158,6 +158,14 @@ class DockerConfigTests(unittest.TestCase):
         for model in ("medsiglip", "medsam2", "path-foundation"):
             self.assertIn(f'profiles: ["{model}"]', compose)
             self.assertIn("127.0.0.1:", compose)
+        self.assertIn('profiles: ["medsiglip-gpu"]', compose)
+        self.assertIn('profiles: ["medsam2-gpu"]', compose)
+        self.assertIn("MEDSIGLIP_DEVICE: ${MEDSIGLIP_DEVICE:-cpu}", compose)
+        self.assertIn("MEDSAM2_DEVICE: ${MEDSAM2_DEVICE:-cpu}", compose)
+        self.assertIn("MEDSAM2_2D_ENABLED: ${MEDSAM2_2D_ENABLED:-true}", compose)
+        biomedparse_service = compose.split("  medsiglip-mock:", 1)[0]
+        self.assertNotIn("HF_TOKEN:", biomedparse_service)
+        self.assertNotIn("HUGGING_FACE_HUB_TOKEN:", biomedparse_service)
         self.assertNotIn("network_mode: host", compose)
         self.assertNotIn("privileged:", compose)
         self.assertNotIn("/var/run/docker.sock", compose)
@@ -182,6 +190,11 @@ class DockerConfigTests(unittest.TestCase):
         self.assertIn('profiles: ["medsiglip-mock"]', compose)
         self.assertIn("127.0.0.1:8781:8781", compose)
         self.assertIn("127.0.0.1:8781:8791", compose)
+        self.assertIn(
+            "MEDSIGLIP_CHECKPOINT_REVISION: "
+            "${MEDSIGLIP_CHECKPOINT_REVISION:-9cea28a1a1195f665105faa6e8544c112fd960a4}",
+            compose,
+        )
         mock_worker = (
             root / "docker" / "mock-workers" / "medsiglip" / "worker.py"
         ).read_text()
@@ -207,6 +220,11 @@ class DockerConfigTests(unittest.TestCase):
         self.assertIn('profiles: ["medsam2-mock"]', compose)
         self.assertIn("127.0.0.1:8782:8782", compose)
         self.assertIn("127.0.0.1:8782:8792", compose)
+        self.assertIn(
+            "MEDSAM2_CHECKPOINT_REVISION: "
+            "${MEDSAM2_CHECKPOINT_REVISION:-e4a6f35edd7e091619cbc0750f462f1574e23955}",
+            compose,
+        )
         mock_worker = (
             root / "docker" / "mock-workers" / "medsam2" / "worker.py"
         ).read_text()
@@ -531,11 +549,43 @@ class PathFoundationClientTests(unittest.TestCase):
         build_opener.return_value.open.return_value = io.BytesIO(
             json.dumps(self.make_response()).encode("utf-8")
         )
-        response = path_foundation_client.embed_patch(self.make_patch())
+        response = path_foundation_client.embed_patch(
+            self.make_patch(size=(320, 160))
+        )
         result = response["result"]
         self.assertEqual(result["dimensions"], 384)
         self.assertEqual(result["dtype"], "float32")
         self.assertEqual(len(result["embedding_artifact_id"]), 32)
+        request = build_opener.return_value.open.call_args.args[0]
+        request_body = json.loads(request.data)
+        with Image.open(
+            io.BytesIO(base64.b64decode(request_body["input"]["data_base64"]))
+        ) as prepared_image:
+            self.assertEqual(prepared_image.size, (224, 224))
+
+    def test_prepares_non_square_image_as_224_patch(self):
+        image = Image.new("RGB", (320, 160), (0, 255, 0))
+        image.paste((255, 0, 0), (0, 0, 80, 160))
+        image.paste((0, 0, 255), (240, 0, 320, 160))
+        source = io.BytesIO()
+        image.save(source, format="PNG")
+
+        prepared = path_foundation_client.prepare_patch(source.getvalue())
+        with Image.open(io.BytesIO(prepared)) as image:
+            self.assertEqual(image.size, (224, 224))
+            left_edge = image.getpixel((10, 112))
+            right_edge = image.getpixel((213, 112))
+            self.assertLess(left_edge[0], 10)
+            self.assertGreater(left_edge[1], 245)
+            self.assertLess(right_edge[2], 10)
+            self.assertGreater(right_edge[1], 245)
+
+    def test_rejects_unreadable_input_image(self):
+        with self.assertRaisesRegex(
+            path_foundation_client.PathFoundationError,
+            "readable image",
+        ):
+            path_foundation_client.prepare_patch(b"not an image")
 
     @patch("path_foundation_client.urllib.request.build_opener")
     def test_unavailable_worker_is_visible_as_error(self, build_opener):

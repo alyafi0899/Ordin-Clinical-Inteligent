@@ -44,6 +44,13 @@ def get_capabilities(service_url=DEFAULT_SERVICE_URL, timeout=5):
         with _LOCAL_OPENER.open(request, timeout=timeout) as response:
             response_data = response.read(MAX_CAPABILITIES_BYTES + 1)
     except urllib.error.HTTPError as error:
+        detail = error.read(4096).decode("utf-8", errors="replace")
+        try:
+            response_error = json.loads(detail).get("error")
+        except (json.JSONDecodeError, AttributeError):
+            response_error = None
+        if error.code == 503 and isinstance(response_error, str):
+            raise BiomedParseError(response_error) from error
         raise BiomedParseError(
             "The BiomedParse worker does not expose modality capabilities. "
             "Restart it with the updated worker."

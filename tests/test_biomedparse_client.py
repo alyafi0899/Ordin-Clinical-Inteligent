@@ -55,6 +55,30 @@ class BiomedParseClientTests(unittest.TestCase):
         )
 
     @patch("biomedparse_client._LOCAL_OPENER.open")
+    def test_surfaces_worker_gated_access_error(self, open_request):
+        import urllib.error
+
+        payload = {
+            "error": (
+                "Hugging Face access to microsoft/BiomedParse is required. "
+                "Run Hugging Face CLI login in the local Docker cache."
+            )
+        }
+        open_request.side_effect = urllib.error.HTTPError(
+            "http://127.0.0.1:8765/v1/capabilities",
+            503,
+            "Service Unavailable",
+            {},
+            io.BytesIO(json.dumps(payload).encode("utf-8")),
+        )
+
+        with self.assertRaisesRegex(
+            biomedparse_client.BiomedParseError,
+            "Hugging Face CLI login",
+        ):
+            biomedparse_client.get_capabilities()
+
+    @patch("biomedparse_client._LOCAL_OPENER.open")
     def test_posts_image_and_returns_validated_overlay(self, open_request):
         open_request.return_value = io.BytesIO(
             json.dumps(self.make_response()).encode("utf-8")

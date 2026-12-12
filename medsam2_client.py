@@ -23,7 +23,7 @@ class MedSAM2Error(RuntimeError):
     pass
 
 
-def full_image_box(image_data):
+def full_image_box(image_data, margin=0.10):
     if not isinstance(image_data, bytes) or not image_data:
         raise MedSAM2Error("Select a readable medical image first.")
     if len(image_data) > MAX_REQUEST_BYTES:
@@ -37,12 +37,78 @@ def full_image_box(image_data):
         ) from error
     if width <= 0 or height <= 0:
         raise MedSAM2Error("The attached image has invalid dimensions.")
+    # Focused central organ area (prevents outer body/arm border artifacts)
+    x1 = float(width * margin)
+    y1 = float(height * 0.05)
+    x2 = float(width * (1.0 - margin))
+    y2 = float(height * 0.95)
     return {
-        "x1": 0.0,
-        "y1": 0.0,
-        "x2": float(width),
-        "y2": float(height),
+        "x1": x1,
+        "y1": y1,
+        "x2": x2,
+        "y2": y2,
     }
+
+
+def extract_box_from_mask(mask_bytes, image_data):
+    if not isinstance(mask_bytes, bytes) or not mask_bytes or not isinstance(image_data, bytes):
+        return None
+    try:
+        with Image.open(BytesIO(image_data)) as orig_img, Image.open(BytesIO(mask_bytes)) as mask_img:
+            orig_w, orig_h = orig_img.size
+            mask_rgba = mask_img.convert("RGBA")
+            import numpy as np
+            arr = np.asarray(mask_rgba)
+            alpha = arr[:, :, 3]
+            non_zero = np.where(alpha > 20)
+            if len(non_zero[0]) == 0:
+                return None
+            min_y, max_y = float(np.min(non_zero[0])), float(np.max(non_zero[0]))
+            min_x, max_x = float(np.min(non_zero[1])), float(np.max(non_zero[1]))
+
+            scale_x = float(orig_w) / float(mask_img.width)
+            scale_y = float(orig_h) / float(mask_img.height)
+
+            x1 = max(0.0, min_x * scale_x)
+            y1 = max(0.0, min_y * scale_y)
+            x2 = min(float(orig_w), (max_x + 1.0) * scale_x)
+            y2 = min(float(orig_h), (max_y + 1.0) * scale_y)
+
+            if x2 <= x1 or y2 <= y1:
+                return None
+            return {"x1": x1, "y1": y1, "x2": x2, "y2": y2}
+    except Exception:
+        return None
+
+
+ANATOMICAL_REGION_RATIOS = {
+    "heart": {"x1": 0.30, "y1": 0.45, "x2": 0.70, "y2": 0.85, "label": "Heart"},
+    "cardiac": {"x1": 0.30, "y1": 0.45, "x2": 0.70, "y2": 0.85, "label": "Heart"},
+    "clavicle": {"x1": 0.12, "y1": 0.08, "x2": 0.88, "y2": 0.30, "label": "Clavicles"},
+    "clavicles": {"x1": 0.12, "y1": 0.08, "x2": 0.88, "y2": 0.30, "label": "Clavicles"},
+    "mediastinum": {"x1": 0.35, "y1": 0.15, "x2": 0.65, "y2": 0.80, "label": "Mediastinum"},
+}
+
+
+def anatomical_region_box(image_data, region_name):
+    if not isinstance(image_data, bytes) or not image_data or not region_name:
+        return None
+    key = str(region_name).strip().casefold()
+    if key not in ANATOMICAL_REGION_RATIOS:
+        return None
+    try:
+        with Image.open(BytesIO(image_data)) as image:
+            w, h = image.size
+        ratios = ANATOMICAL_REGION_RATIOS[key]
+        return {
+            "x1": float(w * ratios["x1"]),
+            "y1": float(h * ratios["y1"]),
+            "x2": float(w * ratios["x2"]),
+            "y2": float(h * ratios["y2"]),
+            "label": ratios["label"],
+        }
+    except Exception:
+        return None
 
 
 def _validate_loopback_url(service_url):
